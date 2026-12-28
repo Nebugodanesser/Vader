@@ -25,6 +25,12 @@ use record::{
 /// NTFS root directory MFT record number.
 pub const ROOT_RECORD: u64 = 5;
 
+/// True when `name` has a `.iso` extension (ASCII case-insensitive).
+pub fn is_iso_file_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() > 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".iso")
+}
+
 /// Directory indexes for `$FILE_NAME` are stored in the named `$I30`
 /// attribute. Some tools omit the name on `$INDEX_ROOT`; accept both forms.
 fn is_file_name_index(attr: &Attribute) -> bool {
@@ -603,6 +609,17 @@ pub fn read_stream<D: BlockDevice>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn iso_extension_is_case_insensitive() {
+        assert!(is_iso_file_name("ubuntu.iso"));
+        assert!(is_iso_file_name("Ubuntu.ISO"));
+        assert!(is_iso_file_name("a.Iso"));
+        assert!(!is_iso_file_name(".iso"));
+        assert!(!is_iso_file_name("iso"));
+        assert!(!is_iso_file_name("notes.txt"));
+        assert!(is_iso_file_name("образ.iso"));
+    }
 
     #[test]
     fn boot_sector_detection() {

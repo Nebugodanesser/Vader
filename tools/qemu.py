@@ -152,10 +152,18 @@ def cmd_start(args) -> int:
     shutil.rmtree(STATE, ignore_errors=True)
     STATE.mkdir(parents=True, exist_ok=True)
 
-    esp = Path(args.esp).resolve()
-    if not (esp / "EFI" / "BOOT" / "BOOTX64.EFI").exists():
-        print(f"missing {esp}/EFI/BOOT/BOOTX64.EFI", file=sys.stderr)
-        return 1
+    if args.usb_image:
+        boot_drive = Path(args.usb_image).resolve()
+        if not boot_drive.exists():
+            print(f"missing USB image {boot_drive}", file=sys.stderr)
+            return 1
+        boot_arg = f"format=raw,file={boot_drive}"
+    else:
+        esp = Path(args.esp).resolve()
+        if not (esp / "EFI" / "BOOT" / "BOOTX64.EFI").exists():
+            print(f"missing {esp}/EFI/BOOT/BOOTX64.EFI", file=sys.stderr)
+            return 1
+        boot_arg = f"format=raw,file=fat:rw:{esp}"
 
     vars_file = state_dir() / "OVMF_VARS.fd"
     shutil.copyfile(args.ovmf_vars, vars_file)
@@ -178,7 +186,11 @@ def cmd_start(args) -> int:
         "-drive",
         f"if=pflash,format=raw,file={vars_file}",
         "-drive",
-        f"format=raw,file=fat:rw:{esp}",
+        boot_arg,
+    ]
+    for extra in args.data:
+        qemu += ["-drive", f"format=raw,file={Path(extra).resolve()}"]
+    qemu += [
         "-device",
         "qemu-xhci",
         "-device",
@@ -347,6 +359,8 @@ def main() -> int:
 
     p = sub.add_parser("start", help="start QEMU")
     p.add_argument("--esp", default="esp")
+    p.add_argument("--usb-image", help="boot from this raw USB image (ESP + NTFS) instead of --esp")
+    p.add_argument("--data", action="append", default=[], help="extra raw disk image (one per flag)")
     p.add_argument("--mem", type=int, default=1024)
     p.add_argument("--smp", type=int, default=2)
     p.add_argument("--qemu", default="qemu-system-x86_64")

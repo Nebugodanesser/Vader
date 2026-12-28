@@ -9,3 +9,6 @@
 /esp
 /test-images
 /test-artifacts
+
+__pycache__/
+*.pyc

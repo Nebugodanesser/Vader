@@ -1,0 +1,190 @@
+//! UEFI block device access and ISO discovery on NTFS volumes.
+//!
+//! Vader does not rely on a firmware NTFS driver. Instead it reads the raw
+//! `BlockIO` protocol of every present disk/partition, looks for an NTFS boot
+//! sector and lists `\ISO\*.iso` using the `vader-ntfs` reader.
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
+use uefi::proto::media::block::BlockIO;
+use uefi::Handle;
+use vader_ntfs::{is_iso_file_name, is_ntfs_boot_sector, BlockDevice, Ntfs};
+
+const READ_CHUNK: usize = 128 * 1024;
+
+/// An ISO image found on an NTFS volume.
+#[derive(Clone, Debug)]
+#[allow(dead_code)] // `volume` and `record` are consumed by the boot engine.
+pub struct FoundIso {
+    /// Handle of the partition's `BlockIO` protocol.
+    pub volume: Handle,
+    /// MFT record number of the ISO file.
+    pub record: u64,
+    /// File name without any directory components.
+    pub name: alloc::string::String,
+    /// Logical file size in bytes.
+    pub size: u64,
+}
+
+/// A raw block device backed by UEFI `BlockIO`.
+///
+/// Reads are performed into an alignment-safe internal buffer and copied to
+/// the caller, so arbitrary offsets and unaligned buffers are supported.
+pub struct UefiBlockDevice {
+    protocol: uefi::boot::ScopedProtocol<BlockIO>,
+    block_size: usize,
+    media_id: u32,
+    blocks: u64,
+    scratch: Vec<u8>,
+    scratch_offset: usize,
+}
+
+impl UefiBlockDevice {
+    /// Open `BlockIO` on `handle` in shared mode.
+    ///
+    /// Returns `None` when the handle has no usable media.
+    pub fn open(handle: Handle) -> Option<Self> {
+        // SAFETY: the shared GetProtocol open is read-only, and the protocol
+        // stays valid for as long as the ScopedProtocol lives.
+        let protocol = unsafe {
+            boot::open_protocol::<BlockIO>(
+                OpenProtocolParams {
+                    handle,
+                    agent: boot::image_handle(),
+                    controller: None,
+                },
+                OpenProtocolAttributes::GetProtocol,
+            )
+        }
+        .ok()?;
+        let media = protocol.media();
+        if !media.is_media_present() {
+            return None;
+        }
+        let block_size = media.block_size() as usize;
+        if block_size == 0 {
+            return None;
+        }
+        let blocks = media.last_block().checked_add(1)?;
+        let media_id = media.media_id();
+        let io_align = (media.io_align() as usize).max(1);
+
+        let blocks_per_chunk = (READ_CHUNK / block_size).max(1);
+        let chunk_len = blocks_per_chunk.saturating_mul(block_size);
+        // Extra `io_align` bytes allow aligning the start of the slice.
+        let scratch = vec![0u8; chunk_len.checked_add(io_align)?];
+        let addr = scratch.as_ptr() as usize;
+        let scratch_offset = (io_align - (addr % io_align)) % io_align;
+
+        Some(Self {
+            protocol,
+            block_size,
+            media_id,
+            blocks,
+            scratch,
+            scratch_offset,
+        })
+    }
+
+    fn read_aligned_blocks(&mut self, lba: u64, bytes: usize) -> Result<(), vader_ntfs::Error> {
+        let buf = &mut self.scratch[self.scratch_offset..self.scratch_offset + bytes];
+        self.protocol
+            .read_blocks(self.media_id, lba, buf)
+            .map_err(|_| vader_ntfs::Error::Io)
+    }
+}
+
+impl BlockDevice for UefiBlockDevice {
+    fn read(&mut self, offset: u64, buf: &mut [u8]) -> Result<(), vader_ntfs::Error> {
+        if buf.is_empty() {
+            return Ok(());
+        }
+        let end = offset
+            .checked_add(buf.len() as u64)
+            .ok_or(vader_ntfs::Error::Io)?;
+        let device_bytes = self.blocks.saturating_mul(self.block_size as u64);
+        if end > device_bytes {
+            return Err(vader_ntfs::Error::Io);
+        }
+        let chunk_len = self.scratch.len() - self.scratch_offset;
+        let mut pos = offset;
+        let mut copied = 0usize;
+        while copied < buf.len() {
+            let block = pos / self.block_size as u64;
+            let in_block = (pos % self.block_size as u64) as usize;
+            let remaining = buf.len() - copied;
+            let bytes_this_chunk = remaining.min(chunk_len - in_block);
+            let blocks_needed =
+                (in_block + bytes_this_chunk + self.block_size - 1) / self.block_size;
+            let bytes = blocks_needed * self.block_size;
+            self.read_aligned_blocks(block, bytes)?;
+            buf[copied..copied + bytes_this_chunk].copy_from_slice(
+                &self.scratch[self.scratch_offset + in_block..][..bytes_this_chunk],
+            );
+            pos += bytes_this_chunk as u64;
+            copied += bytes_this_chunk;
+        }
+        Ok(())
+    }
+}
+
+/// Read the first sector from a block device without consuming it.
+fn read_boot_sector(device: &mut UefiBlockDevice) -> Option<[u8; 512]> {
+    let mut sector = [0u8; 512];
+    device.read(0, &mut sector).ok()?;
+    Some(sector)
+}
+
+/// Scan every `BlockIO` handle for NTFS volumes and collect `\ISO\*.iso`.
+///
+/// The returned list is sorted case-insensitively by file name.
+pub fn discover_isos() -> Vec<FoundIso> {
+    let mut found = Vec::new();
+    let Ok(handles) = boot::find_handles::<BlockIO>() else {
+        return found;
+    };
+
+    for handle in handles {
+        let Some(mut device) = UefiBlockDevice::open(handle) else {
+            continue;
+        };
+        let Some(sector) = read_boot_sector(&mut device) else {
+            continue;
+        };
+        if !is_ntfs_boot_sector(&sector) {
+            continue;
+        }
+        let Ok(mut ntfs) = Ntfs::open(device) else {
+            continue;
+        };
+        let Ok(Some(iso_dir)) = ntfs.lookup("ISO") else {
+            continue;
+        };
+        if !iso_dir.is_dir {
+            continue;
+        }
+        let Ok(entries) = ntfs.list_dir(iso_dir.record) else {
+            continue;
+        };
+        for entry in entries {
+            if entry.is_dir || !is_iso_file_name(&entry.name) {
+                continue;
+            }
+            found.push(FoundIso {
+                volume: handle,
+                record: entry.record,
+                name: entry.name,
+                size: entry.size,
+            });
+        }
+    }
+
+    found.sort_by(|a, b| {
+        let a_lower = a.name.to_ascii_lowercase();
+        let b_lower = b.name.to_ascii_lowercase();
+        a_lower.cmp(&b_lower).then_with(|| a.name.cmp(&b.name))
+    });
+    found
+}

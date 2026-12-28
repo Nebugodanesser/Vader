@@ -20,33 +20,9 @@ use vader_ui_core::{Key, Size, Theme, UiEvent};
 use vader_ui_text::TextEngine;
 use vader_ui_uefi::{GopRenderer, InputDevices};
 
+mod volume;
+
 const INTER: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.otf");
-
-/// Placeholder catalog until NTFS ISO discovery lands in milestone M3.
-const SAMPLE_ISOS: [(&str, u64); 12] = [
-    ("CentOS-Stream-10-latest-x86_64-dvd1.iso", 10_988_158_976),
-    ("CentOS-Stream-9-latest-x86_64-dvd1.iso", 15_996_157_952),
-    ("debian-12.0.0-amd64-netinst.iso", 773_849_088),
-    ("debian-13.8.0-amd64-netinst.iso", 794_820_608),
-    ("elementaryos-8.1-stable-amd64.20260219.iso", 3_335_405_568),
-    (
-        "en_windows_8.1_with_update_x64_dvd_6051480.iso",
-        4_320_526_336,
-    ),
-    ("Fedora-Workstation-Live-45-1.4.x86_64.iso", 2_925_092_864),
-    ("ubuntu-22.04.5-desktop-amd64.iso", 4_762_707_968),
-    ("ubuntu-24.04.4-desktop-amd64.iso", 6_655_619_072),
-    ("ubuntu-26.04.1-desktop-amd64.iso", 6_482_409_472),
-    ("Win10_22H2_Russian_x64v1.iso", 5_835_063_296),
-    ("Windows11_Client_x64_ru-ru_26300_9457.iso", 8_748_939_264),
-];
-
-fn load_entries() -> Vec<IsoEntry> {
-    SAMPLE_ISOS
-        .iter()
-        .map(|(name, size)| IsoEntry::new(*name, *size))
-        .collect()
-}
 
 #[entry]
 fn main() -> Status {
@@ -87,7 +63,14 @@ fn run() -> uefi::Result<()> {
         }
     };
 
-    let mut picker = Picker::new(load_entries());
+    // Keep the catalog so the boot engine can map a picker index back to the
+    // NTFS volume and MFT record of the selected ISO.
+    let catalog = volume::discover_isos();
+    let entries = catalog
+        .iter()
+        .map(|iso| IsoEntry::new(iso.name.clone(), iso.size))
+        .collect();
+    let mut picker = Picker::new(entries);
     let mut canvas = Canvas::new(size);
 
     // SAFETY: the timer event has no notify callback and never outlives boot
