@@ -231,6 +231,7 @@ fn injected_entry(file: &InjectedFile) -> cpio::Entry {
     cpio::Entry {
         path: file.path.clone(),
         mode: file.mode,
+        is_dir: file.is_dir,
         data: file.data.clone(),
     }
 }

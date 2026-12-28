@@ -18,6 +18,7 @@
 extern crate alloc;
 
 pub mod cpio;
+pub mod deb;
 pub mod dm;
 pub mod profile;
 

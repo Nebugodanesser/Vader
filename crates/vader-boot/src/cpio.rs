@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 
 const HEADER_LEN: usize = 110;
 const S_IFREG: u32 = 0o100000;
+const S_IFDIR: u32 = 0o040000;
 const TRAILER_NAME: &str = "TRAILER!!!";
 
 /// One entry to append to a cpio archive.
@@ -19,22 +20,26 @@ pub struct Entry {
     /// Path inside the initramfs. A leading `/` is optional.
     pub path: String,
     /// Permission bits (for example `0o644` or `0o755`). The file type is
-    /// supplied by the writer.
+    /// supplied by the writer from `is_dir`.
     pub mode: u32,
-    /// File contents.
+    /// True to create a directory instead of a regular file.
+    pub is_dir: bool,
+    /// File contents. Ignored for directories.
     pub data: Vec<u8>,
 }
 
 /// Build a complete `newc` archive for `entries`.
 ///
-/// Only the listed regular files are written, followed by the `TRAILER!!!`
-/// record. Parent directories are deliberately not synthesized: the archive
-/// is unpacked over the distro's existing initramfs, and a directory entry
-/// for a path that is a symlink there (for example `/usr/sbin -> bin`) would
-/// make the kernel remove the symlink and create a real directory instead.
-/// Callers must therefore target paths whose parent directories already
-/// exist in the initrd. All headers, names, and file bodies are padded to
-/// four-byte boundaries.
+/// Only the listed entries are written, followed by the `TRAILER!!!`
+/// record. Entries with `is_dir` set become explicit directory records,
+/// which is only safe for brand-new paths. Parent directories of regular
+/// files are deliberately not synthesized: the archive is unpacked over the
+/// distro's existing initramfs, and a directory entry for a path that is a
+/// symlink there (for example `/usr/sbin -> bin`) would make the kernel
+/// remove the symlink and create a real directory instead. Callers must
+/// therefore target paths whose parent directories already exist in the
+/// initrd unless they also emit the directory entry. All headers, names, and
+/// file bodies are padded to four-byte boundaries.
 pub fn build(entries: &[Entry]) -> Vec<u8> {
     let mut archive = Vec::new();
     let mut ino: u32 = 1;
@@ -44,12 +49,17 @@ pub fn build(entries: &[Entry]) -> Vec<u8> {
         if path.is_empty() {
             continue;
         }
+        let (file_type, data): (u32, &[u8]) = if entry.is_dir {
+            (S_IFDIR, &[])
+        } else {
+            (S_IFREG, &entry.data)
+        };
         write_record(
             &mut archive,
             &path,
             ino,
-            S_IFREG | (entry.mode & 0o7777),
-            &entry.data,
+            file_type | (entry.mode & 0o7777),
+            data,
         );
         ino += 1;
     }
@@ -99,13 +109,18 @@ fn write_record(out: &mut Vec<u8>, name: &str, ino: u32, mode: u32, data: &[u8])
     let name_bytes = name.as_bytes();
     let namesize = name_bytes.len() as u32 + 1;
     let filesize = data.len() as u32;
+    let nlink = if mode & 0o170000 == S_IFDIR {
+        2u32
+    } else {
+        1u32
+    };
     let header = format!(
         "070701{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}",
         ino,
         mode,
         0u32, // uid
         0u32, // gid
-        1u32, // nlink
+        nlink,
         0u32, // mtime
         filesize,
         0u32, // devmajor
@@ -178,16 +193,19 @@ mod tests {
             Entry {
                 path: "/conf/param.conf".into(),
                 mode: 0o644,
+                is_dir: false,
                 data: b"LIVEMEDIA=/dev/mapper/vader\n".to_vec(),
             },
             Entry {
                 path: "scripts/casper-premount/20iso_scan".into(),
                 mode: 0o755,
+                is_dir: false,
                 data: b"#!/bin/sh\necho hi\n".to_vec(),
             },
             Entry {
                 path: "/etc/udev/rules.d/99-vader.rules".into(),
                 mode: 0o644,
+                is_dir: false,
                 data: b"RULE\n".to_vec(),
             },
         ]);
@@ -211,11 +229,40 @@ mod tests {
     }
 
     #[test]
+    fn writes_explicit_directory_entries() {
+        let archive = build(&[
+            Entry {
+                path: "vader".into(),
+                mode: 0o755,
+                is_dir: true,
+                data: Vec::new(),
+            },
+            Entry {
+                path: "/vader/dm-mod.ko".into(),
+                mode: 0o644,
+                is_dir: false,
+                data: b"module".to_vec(),
+            },
+        ]);
+        let entries = parse(&archive);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].name, "vader");
+        assert_eq!(entries[0].mode, 0o040755);
+        assert_eq!(entries[0].nlink, 2);
+        assert!(entries[0].data.is_empty());
+        assert_eq!(entries[1].name, "vader/dm-mod.ko");
+        assert_eq!(entries[1].mode, 0o100644);
+        assert_eq!(entries[1].nlink, 1);
+        assert_eq!(entries[1].data, b"module");
+    }
+
+    #[test]
     fn appends_archive_after_four_byte_alignment_padding() {
         for initial_len in 0..9usize {
             let archive = build(&[Entry {
                 path: "conf/param.conf".into(),
                 mode: 0o644,
+                is_dir: false,
                 data: b"LIVEMEDIA=/dev/mapper/vader\n".to_vec(),
             }]);
             let mut initrd: Vec<u8> = (0..initial_len).map(|i| 0x40 + i as u8).collect();
@@ -236,16 +283,19 @@ mod tests {
             Entry {
                 path: "/a".into(),
                 mode: 0o644,
+                is_dir: false,
                 data: vec![0xAA; 1],
             },
             Entry {
                 path: "/abc".into(),
                 mode: 0o644,
+                is_dir: false,
                 data: vec![0xBB; 2],
             },
             Entry {
                 path: "/".into(),
                 mode: 0o644,
+                is_dir: false,
                 data: vec![0xCC; 3],
             },
         ]);

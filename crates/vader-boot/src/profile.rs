@@ -3,27 +3,54 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 
 use vader_iso::{Error as IsoError, IsoImage, ReadAt};
 
+use crate::deb;
+
 /// Permission bits for generated configuration files.
 const FILE_MODE: u32 = 0o644;
-/// Permission bits for generated scripts.
+/// Permission bits for generated scripts and binaries.
 const SCRIPT_MODE: u32 = 0o755;
+/// Permission bits for directories created in the initramfs.
+const DIR_MODE: u32 = 0o755;
 
 /// Mapping device exposed by the injected initramfs scripts.
 pub const MAPPED_ISO: &str = "/dev/mapper/vader";
 
-/// A file appended to the initrd.
+/// A file or directory appended to the initrd.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InjectedFile {
     /// Path inside the initramfs, without a leading slash.
     pub path: String,
-    /// Permission bits; the file type is implied.
+    /// Permission bits; the file type is implied by `is_dir`.
     pub mode: u32,
-    /// File contents.
+    /// True to create a directory instead of a regular file.
+    pub is_dir: bool,
+    /// File contents. Ignored for directories.
     pub data: Vec<u8>,
+}
+
+impl InjectedFile {
+    fn file(path: impl Into<String>, mode: u32, data: Vec<u8>) -> Self {
+        Self {
+            path: path.into(),
+            mode,
+            is_dir: false,
+            data,
+        }
+    }
+
+    fn dir(path: impl Into<String>, mode: u32) -> Self {
+        Self {
+            path: path.into(),
+            mode,
+            is_dir: true,
+            data: Vec::new(),
+        }
+    }
 }
 
 /// Boot family whose initramfs knows how to mount an ISO from a block device.
@@ -35,6 +62,8 @@ pub enum Family {
     DracutLive,
     /// CentOS Stream, RHEL and derived installer DVDs using anaconda.
     Anaconda,
+    /// Debian installer images using `cdrom-detect`.
+    Debian,
 }
 
 /// Host-side inputs needed to describe how the ISO is exposed to the kernel.
@@ -67,11 +96,19 @@ pub enum PlanError {
     Unsupported(&'static str),
     /// Reading the ISO filesystem failed.
     Iso(IsoError),
+    /// Reading a helper package from the ISO's package pool failed.
+    Package(deb::Error),
 }
 
 impl From<IsoError> for PlanError {
     fn from(err: IsoError) -> Self {
         PlanError::Iso(err)
+    }
+}
+
+impl From<deb::Error> for PlanError {
+    fn from(err: deb::Error) -> Self {
+        PlanError::Package(err)
     }
 }
 
@@ -81,6 +118,10 @@ pub trait IsoView {
     fn volume_label(&self) -> &str;
     /// True when `path` names a regular file in the image.
     fn has_file(&mut self, path: &str) -> Result<bool, IsoError>;
+    /// Names of entries directly inside directory `path`; empty when absent.
+    fn list_dir(&mut self, path: &str) -> Result<Vec<String>, IsoError>;
+    /// Read a regular file into memory.
+    fn read_file(&mut self, path: &str) -> Result<Vec<u8>, IsoError>;
 }
 
 impl<R: ReadAt> IsoView for IsoImage<R> {
@@ -90,6 +131,28 @@ impl<R: ReadAt> IsoView for IsoImage<R> {
 
     fn has_file(&mut self, path: &str) -> Result<bool, IsoError> {
         Ok(self.lookup(path)?.is_some_and(|entry| !entry.is_dir))
+    }
+
+    fn list_dir(&mut self, path: &str) -> Result<Vec<String>, IsoError> {
+        let Some(dir) = self.lookup(path)? else {
+            return Ok(Vec::new());
+        };
+        if !dir.is_dir {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .list(&dir)?
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect())
+    }
+
+    fn read_file(&mut self, path: &str) -> Result<Vec<u8>, IsoError> {
+        let entry = self.lookup(path)?.ok_or(IsoError::InvalidArgument)?;
+        if entry.is_dir {
+            return Err(IsoError::InvalidArgument);
+        }
+        IsoImage::read_file(self, &entry)
     }
 }
 
@@ -135,9 +198,15 @@ pub fn plan<V: IsoView>(volume: &mut V, ctx: &ProfileContext<'_>) -> Result<Boot
         }
     }
 
-    if volume.has_file("/install.amd/vmlinuz")? || volume.has_file("/install.amd/initrd.gz")? {
+    // Debian installer images (netinst and full CDs).
+    if volume.has_file("/install.amd/vmlinuz")? {
+        for initrd in ["/install.amd/initrd.gz", "/install.amd/initrd"] {
+            if volume.has_file(initrd)? {
+                return debian_plan(volume, initrd, ctx, table);
+            }
+        }
         return Err(PlanError::Unsupported(
-            "Debian installer images are not supported yet",
+            "Debian installer initrd not found in the ISO",
         ));
     }
     if volume.has_file("/sources/boot.wim")? || volume.has_file("/sources/install.wim")? {
@@ -227,17 +296,13 @@ fi
         kernel: String::from("/casper/vmlinuz"),
         initrd: String::from(initrd),
         cmdline,
-        files: alloc::vec![
-            InjectedFile {
-                path: String::from("conf/param.conf"),
-                mode: FILE_MODE,
-                data: param.into_bytes(),
-            },
-            InjectedFile {
-                path: String::from("scripts/casper-premount/20iso_scan"),
-                mode: SCRIPT_MODE,
-                data: scan.into_bytes(),
-            },
+        files: vec![
+            InjectedFile::file("conf/param.conf", FILE_MODE, param.into_bytes()),
+            InjectedFile::file(
+                "scripts/casper-premount/20iso_scan",
+                SCRIPT_MODE,
+                scan.into_bytes(),
+            ),
         ],
     }
 }
@@ -306,37 +371,214 @@ dmsetup create vader 2>/dev/null <<'VADER_DM' || true
 VADER_DM
 "#
     );
-    alloc::vec![
-        InjectedFile {
-            path: String::from("etc/udev/rules.d/99-vader.rules"),
-            mode: FILE_MODE,
-            data: rules.into_bytes(),
-        },
-        InjectedFile {
-            path: String::from("usr/bin/vader-dm"),
-            mode: SCRIPT_MODE,
-            data: helper.into_bytes(),
-        },
+    vec![
+        InjectedFile::file(
+            "etc/udev/rules.d/99-vader.rules",
+            FILE_MODE,
+            rules.into_bytes(),
+        ),
+        InjectedFile::file("usr/bin/vader-dm", SCRIPT_MODE, helper.into_bytes()),
     ]
+}
+
+/// Plan for Debian installer images.
+///
+/// Debian's installer initrd has neither `dm_mod` nor `dmsetup`, so Vader
+/// extracts both from the matching packages in the ISO's own pool: the
+/// `dm-mod.ko` module from `md-modules-*-di`, `dmsetup` and
+/// `libdevmapper.so` from their udebs. A startup hook loads the module and
+/// creates the mapping before the installer menu runs, and a udev rule marks
+/// the mapped device as a CD-ROM so `cdrom-detect` picks it automatically.
+fn debian_plan<V: IsoView>(
+    volume: &mut V,
+    initrd: &str,
+    ctx: &ProfileContext<'_>,
+    table: &str,
+) -> Result<BootPlan, PlanError> {
+    let md_udeb = find_udeb(
+        volume,
+        &["/pool/main/l/linux-signed-amd64", "/pool/main/l/linux"],
+        &|name| name.starts_with("md-modules-") && name.ends_with(".udeb"),
+    )?
+    .ok_or(PlanError::Unsupported(
+        "Debian ISO pool has no md-modules package",
+    ))?;
+    let package = volume.read_file(&md_udeb)?;
+    let (module_path, module_data) = deb::package_file(&package, &|path| {
+        let base = basename(path);
+        base == "dm-mod.ko" || base == "dm-mod.ko.xz"
+    })?
+    .ok_or(PlanError::Unsupported(
+        "md-modules package does not contain dm-mod.ko",
+    ))?;
+    let dm_mod = if basename(&module_path) == "dm-mod.ko.xz" {
+        deb::xz_decompress(&module_data)?
+    } else {
+        module_data
+    };
+
+    let dmsetup_udeb = find_udeb(volume, &["/pool/main/l/lvm2"], &|name| {
+        name.starts_with("dmsetup-udeb_") && name.ends_with(".udeb")
+    })?
+    .ok_or(PlanError::Unsupported(
+        "Debian ISO pool has no dmsetup-udeb package",
+    ))?;
+    let package = volume.read_file(&dmsetup_udeb)?;
+    let (_, dmsetup) = deb::package_file(&package, &|path| basename(path) == "dmsetup")?.ok_or(
+        PlanError::Unsupported("dmsetup-udeb package does not contain dmsetup"),
+    )?;
+
+    let lib_udeb = find_udeb(volume, &["/pool/main/l/lvm2"], &|name| {
+        name.starts_with("libdevmapper") && name.contains("-udeb_") && name.ends_with(".udeb")
+    })?
+    .ok_or(PlanError::Unsupported(
+        "Debian ISO pool has no libdevmapper udeb package",
+    ))?;
+    let package = volume.read_file(&lib_udeb)?;
+    let (lib_path, lib_data) = deb::package_file(&package, &|path| {
+        basename(path).starts_with("libdevmapper.so.")
+    })?
+    .ok_or(PlanError::Unsupported(
+        "libdevmapper udeb package does not contain libdevmapper.so",
+    ))?;
+    let lib_name = String::from(basename(&lib_path));
+
+    let startup = debian_startup(ctx, table);
+    let rules = format!(
+        "# Generated by Vader: advertise the mapped ISO image as a CD-ROM so the Debian\n\
+         # installer's cdrom-detect finds and mounts it automatically. This udev does\n\
+         # not pass DM_NAME to rules, so match the kernel-provided dm/name attribute.\n\
+         SUBSYSTEM==\"block\", KERNEL==\"dm-*\", ATTR{{dm/name}}==\"vader\", ENV{{ID_CDROM}}=\"1\", ENV{{SYSTEMD_READY}}=\"1\"\n"
+    );
+    let files = vec![
+        InjectedFile::dir("vader", DIR_MODE),
+        InjectedFile::file("vader/dm-mod.ko", FILE_MODE, dm_mod),
+        InjectedFile::file("vader/dmsetup", SCRIPT_MODE, dmsetup),
+        InjectedFile::file(format!("vader/{lib_name}"), FILE_MODE, lib_data),
+        InjectedFile::file(
+            "etc/udev/rules.d/99-vader.rules",
+            FILE_MODE,
+            rules.into_bytes(),
+        ),
+        // Debian 12 keeps the startup directory under /lib, Debian 13 uses
+        // the merged-/usr location. Only the existing directory is read.
+        InjectedFile::file(
+            "lib/debian-installer-startup.d/S70vader",
+            SCRIPT_MODE,
+            startup.as_bytes().to_vec(),
+        ),
+        InjectedFile::file(
+            "usr/lib/debian-installer-startup.d/S70vader",
+            SCRIPT_MODE,
+            startup.into_bytes(),
+        ),
+    ];
+    Ok(BootPlan {
+        family: Family::Debian,
+        kernel: String::from("/install.amd/vmlinuz"),
+        initrd: String::from(initrd),
+        cmdline: String::from("vga=788 --- quiet"),
+        files,
+    })
+}
+
+/// Find a package in the first pool directory that contains a matching file.
+fn find_udeb<V: IsoView>(
+    volume: &mut V,
+    dirs: &[&str],
+    matches: &dyn Fn(&str) -> bool,
+) -> Result<Option<String>, PlanError> {
+    for dir in dirs {
+        let mut names = volume.list_dir(dir)?;
+        names.sort();
+        if let Some(name) = names.iter().find(|name| matches(name)) {
+            return Ok(Some(format!("{dir}/{name}")));
+        }
+    }
+    Ok(None)
+}
+
+fn basename(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+fn debian_startup(ctx: &ProfileContext<'_>, table: &str) -> String {
+    let uuid = ctx.ntfs_uuid;
+    format!(
+        r#"#!/bin/sh
+# Generated by Vader: expose the booted ISO image as device-mapper device "vader".
+# The Debian installer's cdrom-detect then finds it as a CD-ROM and mounts it.
+
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+[ -e {MAPPED_ISO} ] && exit 0
+
+insmod /vader/dm-mod.ko 2>/dev/null || true
+if [ ! -e /dev/mapper/control ]; then
+    mkdir -p /dev/mapper
+    mknod /dev/mapper/control c 10 236 2>/dev/null || true
+fi
+
+PART=/dev/disk/by-uuid/{uuid}
+i=0
+while [ ! -e "$PART" ] && [ "$i" -lt 15 ]; do
+    i=$((i + 1))
+    sleep 1
+done
+[ -e "$PART" ] || exit 0
+
+LD_LIBRARY_PATH=/vader /vader/dmsetup create vader 2>/dev/null <<'VADER_DM' || true
+{table}
+VADER_DM
+
+DEV=
+i=0
+while [ -z "$DEV" ] && [ "$i" -lt 15 ]; do
+    for d in /sys/block/dm-*; do
+        [ -f "$d/dm/name" ] || continue
+        if [ "$(cat "$d/dm/name")" = "vader" ]; then
+            DEV="/dev/${{d##*/}}"
+        fi
+    done
+    [ -n "$DEV" ] || sleep 1
+    i=$((i + 1))
+done
+if [ -n "$DEV" ]; then
+    mkdir -p /dev/mapper
+    ln -sf "../${{DEV##*/}}" {MAPPED_ISO}
+    udevadm settle 2>/dev/null || true
+fi
+"#
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
+    use crate::deb::test_util::{ar_archive, tar_archive};
+    use std::collections::{BTreeMap, BTreeSet};
 
-    /// Mock ISO tree backed by a set of regular file paths.
+    /// Mock ISO tree backed by files and their contents.
     struct MockTree {
         label: String,
-        files: BTreeSet<&'static str>,
+        files: BTreeMap<&'static str, Vec<u8>>,
     }
 
     impl MockTree {
         fn new(label: &str, files: &[&'static str]) -> Self {
-            Self {
+            let mut tree = Self {
                 label: String::from(label),
-                files: files.iter().copied().collect(),
+                files: BTreeMap::new(),
+            };
+            for path in files {
+                tree.files.insert(path, Vec::new());
             }
+            tree
+        }
+
+        fn add(&mut self, path: &'static str, data: Vec<u8>) {
+            self.files.insert(path, data);
         }
     }
 
@@ -346,7 +588,29 @@ mod tests {
         }
 
         fn has_file(&mut self, path: &str) -> Result<bool, IsoError> {
-            Ok(self.files.contains(path))
+            Ok(self.files.contains_key(path))
+        }
+
+        fn list_dir(&mut self, path: &str) -> Result<Vec<String>, IsoError> {
+            let prefix = format!("{}/", path.trim_end_matches('/'));
+            let mut names = BTreeSet::new();
+            for key in self.files.keys() {
+                if let Some(rest) = key.strip_prefix(&prefix) {
+                    if let Some((first, _)) = rest.split_once('/') {
+                        names.insert(String::from(first));
+                    } else if !rest.is_empty() {
+                        names.insert(String::from(rest));
+                    }
+                }
+            }
+            Ok(names.into_iter().collect())
+        }
+
+        fn read_file(&mut self, path: &str) -> Result<Vec<u8>, IsoError> {
+            self.files
+                .get(path)
+                .cloned()
+                .ok_or(IsoError::InvalidArgument)
         }
     }
 
@@ -380,7 +644,10 @@ mod tests {
                 ],
             );
             // Hide the other candidates to select the requested one.
-            tree.files = ["/casper/vmlinuz", initrd].into_iter().collect();
+            tree.files = ["/casper/vmlinuz", initrd]
+                .into_iter()
+                .map(|path| (path, Vec::new()))
+                .collect();
             let plan = plan(&mut tree, &ctx()).unwrap();
             assert_eq!(plan.family, Family::Casper);
             assert_eq!(plan.kernel, "/casper/vmlinuz");
@@ -477,19 +744,135 @@ mod tests {
             .any(|f| f.path == "etc/udev/rules.d/99-vader.rules"));
     }
 
+    fn deb_tree(module_path: &'static str, module_data: &[u8]) -> MockTree {
+        let mut tree = MockTree::new(
+            "Debian 13.8.0 amd64 n",
+            &[
+                "/install.amd/vmlinuz",
+                "/install.amd/initrd.gz",
+                "/boot/grub/grub.cfg",
+            ],
+        );
+        let md_mod = ar_archive(&[
+            ("debian-binary", b"2.0\n"),
+            ("data.tar", &tar_archive(&[(module_path, module_data)])),
+        ]);
+        tree.add(
+            "/pool/main/l/linux-signed-amd64/md-modules-6.12.117+deb13-amd64-di_6.12.117-1_amd64.udeb",
+            md_mod,
+        );
+        let dmsetup = ar_archive(&[
+            ("debian-binary", b"2.0\n"),
+            (
+                "data.tar",
+                &tar_archive(&[("./usr/sbin/dmsetup", b"dmsetup-binary")]),
+            ),
+        ]);
+        tree.add(
+            "/pool/main/l/lvm2/dmsetup-udeb_1.02.205-2_amd64.udeb",
+            dmsetup,
+        );
+        let libdevmapper = ar_archive(&[
+            ("debian-binary", b"2.0\n"),
+            (
+                "data.tar",
+                &tar_archive(&[(
+                    "./usr/lib/x86_64-linux-gnu/libdevmapper.so.1.02.1",
+                    b"libdevmapper-binary",
+                )]),
+            ),
+        ]);
+        tree.add(
+            "/pool/main/l/lvm2/libdevmapper1.02.1-udeb_1.02.205-2_amd64.udeb",
+            libdevmapper,
+        );
+        tree
+    }
+
     #[test]
-    fn rejects_unsupported_and_invalid_inputs() {
-        let mut debian = MockTree::new(
+    fn plans_debian_installer_images() {
+        let mut tree = deb_tree(
+            "./lib/modules/6.12.117+deb13-amd64/kernel/drivers/md/dm-mod.ko",
+            b"module-bytes",
+        );
+        let plan = plan(&mut tree, &ctx()).unwrap();
+        assert_eq!(plan.family, Family::Debian);
+        assert_eq!(plan.kernel, "/install.amd/vmlinuz");
+        assert_eq!(plan.initrd, "/install.amd/initrd.gz");
+        assert_eq!(plan.cmdline, "vga=788 --- quiet");
+
+        let dir = file(&plan, "vader");
+        assert!(dir.is_dir);
+        assert_eq!(dir.mode, 0o755);
+        assert!(dir.data.is_empty());
+
+        let module = file(&plan, "vader/dm-mod.ko");
+        assert!(!module.is_dir);
+        assert_eq!(module.mode, 0o644);
+        assert_eq!(module.data, b"module-bytes");
+
+        let dmsetup = file(&plan, "vader/dmsetup");
+        assert_eq!(dmsetup.mode, 0o755);
+        assert_eq!(dmsetup.data, b"dmsetup-binary");
+
+        let lib = file(&plan, "vader/libdevmapper.so.1.02.1");
+        assert_eq!(lib.mode, 0o644);
+        assert_eq!(lib.data, b"libdevmapper-binary");
+
+        let rules = file(&plan, "etc/udev/rules.d/99-vader.rules");
+        assert_eq!(rules.mode, 0o644);
+        let rules = String::from_utf8(rules.data.clone()).unwrap();
+        assert!(rules.contains("KERNEL==\"dm-*\""));
+        assert!(rules.contains("ATTR{dm/name}==\"vader\""));
+        assert!(rules.contains("ENV{ID_CDROM}=\"1\""));
+        assert!(rules.contains("ENV{SYSTEMD_READY}=\"1\""));
+        assert!(rules.ends_with('\n'));
+
+        for path in [
+            "lib/debian-installer-startup.d/S70vader",
+            "usr/lib/debian-installer-startup.d/S70vader",
+        ] {
+            let hook = file(&plan, path);
+            assert_eq!(hook.mode, 0o755);
+            let script = String::from_utf8(hook.data.clone()).unwrap();
+            assert!(script.starts_with("#!/bin/sh\n"));
+            assert!(script.contains("insmod /vader/dm-mod.ko"));
+            assert!(script.contains(&format!("PART=/dev/disk/by-uuid/{UUID}")));
+            assert!(script.contains(TABLE));
+            assert!(script.contains("LD_LIBRARY_PATH=/vader /vader/dmsetup create vader"));
+            assert!(script.contains("<<'VADER_DM'"));
+            assert!(script.contains("/sys/block/dm-*"));
+            assert!(script.contains("ln -sf \"../${DEV##*/}\" /dev/mapper/vader"));
+            assert!(script.contains("udevadm settle"));
+        }
+    }
+
+    #[test]
+    fn decompresses_xz_debian_dm_module() {
+        let mut tree = deb_tree(
+            "./lib/modules/6.12.117+deb13-amd64/kernel/drivers/md/dm-mod.ko.xz",
+            crate::deb::XZ_FIXTURE,
+        );
+        let plan = plan(&mut tree, &ctx()).unwrap();
+        assert_eq!(file(&plan, "vader/dm-mod.ko").data, b"vader-dm-mod");
+    }
+
+    #[test]
+    fn rejects_debian_iso_without_helper_packages() {
+        let mut tree = MockTree::new(
             "Debian 13.8.0 amd64 n",
             &["/install.amd/vmlinuz", "/install.amd/initrd.gz"],
         );
         assert_eq!(
-            plan(&mut debian, &ctx()),
+            plan(&mut tree, &ctx()),
             Err(PlanError::Unsupported(
-                "Debian installer images are not supported yet"
+                "Debian ISO pool has no md-modules package"
             ))
         );
+    }
 
+    #[test]
+    fn rejects_unsupported_and_invalid_inputs() {
         let mut windows = MockTree::new(
             "CCCOMA_X64FRE_RU-RU_DV9",
             &["/sources/boot.wim", "/sources/install.wim"],
