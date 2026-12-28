@@ -20,7 +20,7 @@ UEFI applications.
   panel with small screen margins; Inter Regular; black background, white text,
   cyan accents for hover/selection/active elements.
 - Repository, commits, docs and releases are in English.
-- License: MIT OR Apache-2.0.
+- License: MIT.
 
 ## Milestones
 
