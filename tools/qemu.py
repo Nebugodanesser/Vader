@@ -240,7 +240,14 @@ def cmd_start(args) -> int:
         qemu.append(extra)
 
     log = open(state_dir() / "qemu.log", "wb")
-    proc = subprocess.Popen(qemu, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    env = dict(os.environ)
+    if args.display == "gtk" and env.get("DISPLAY"):
+        # The GTK Wayland backend garbles the 24-bit cirrus scanout, while
+        # X11/XWayland renders it correctly. Prefer X11 whenever available.
+        env["GDK_BACKEND"] = "x11"
+    proc = subprocess.Popen(
+        qemu, stdout=log, stderr=subprocess.STDOUT, start_new_session=True, env=env
+    )
     pid_path().write_text(str(proc.pid))
     for _ in range(100):
         if qmp_path().exists():
