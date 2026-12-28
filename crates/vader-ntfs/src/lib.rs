@@ -82,6 +82,16 @@ pub struct DirEntry {
     pub parent_record: u64,
 }
 
+/// A contiguous physical byte range of an NTFS file.
+///
+/// `offset` is relative to the start of the NTFS volume (the partition), which
+/// is the same origin used by device-mapper linear targets on Linux.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Extent {
+    pub offset: u64,
+    pub len: u64,
+}
+
 #[derive(Clone)]
 enum FileStorage {
     Resident(Vec<u8>),
@@ -95,6 +105,7 @@ pub struct NtfsFile {
     size: u64,
     initialized_size: u64,
     is_directory: bool,
+    cluster_size: u64,
     storage: FileStorage,
 }
 
@@ -106,6 +117,61 @@ impl NtfsFile {
 
     pub fn is_directory(&self) -> bool {
         self.is_directory
+    }
+
+    /// Physical extents backing the file, in logical order.
+    ///
+    /// Adjacent extents are merged and the last extent is trimmed to the
+    /// logical file size. Sparse and resident files (other than empty ones)
+    /// have no plain disk extent list and return [`Error::Unsupported`], as
+    /// do runs that would overflow the address space.
+    pub fn data_extents(&self) -> Result<Vec<Extent>, Error> {
+        if self.is_directory {
+            return Ok(Vec::new());
+        }
+        match &self.storage {
+            FileStorage::Resident(value) => {
+                if value.is_empty() {
+                    Ok(Vec::new())
+                } else {
+                    Err(Error::Unsupported("resident files have no disk extents"))
+                }
+            }
+            FileStorage::Runs(runs) => {
+                let mut extents: Vec<Extent> = Vec::new();
+                for run in runs {
+                    let run_start = run
+                        .vcn
+                        .checked_mul(self.cluster_size)
+                        .ok_or(Error::Corrupt("run offset overflow"))?;
+                    if run_start >= self.size {
+                        break;
+                    }
+                    let run_bytes = run
+                        .clusters
+                        .checked_mul(self.cluster_size)
+                        .ok_or(Error::Corrupt("run length overflow"))?;
+                    let len = run_bytes.min(self.size - run_start);
+                    let Some(lcn) = run.lcn else {
+                        return Err(Error::Unsupported("sparse files have no disk extents"));
+                    };
+                    let offset = lcn
+                        .checked_mul(self.cluster_size)
+                        .ok_or(Error::Corrupt("extent offset overflow"))?;
+                    if offset.checked_add(len).is_none() {
+                        return Err(Error::Corrupt("extent end overflow"));
+                    }
+                    if let Some(last) = extents.last_mut() {
+                        if last.offset.checked_add(last.len) == Some(offset) {
+                            last.len += len;
+                            continue;
+                        }
+                    }
+                    extents.push(Extent { offset, len });
+                }
+                Ok(extents)
+            }
+        }
     }
 }
 
@@ -487,6 +553,7 @@ impl<D: BlockDevice> Ntfs<D> {
             size: data_size,
             initialized_size: initialized_size.min(data_size),
             is_directory,
+            cluster_size: self.cluster_size,
             storage,
         })
     }

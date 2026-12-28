@@ -171,6 +171,52 @@ fn resolves_nested_paths_and_case() {
 }
 
 #[test]
+fn exposes_physical_extents_of_files() {
+    let mut ntfs = open_fixture();
+    let ubuntu = ntfs
+        .lookup("ISO/ubuntu-24.04.4-desktop-amd64.iso")
+        .unwrap()
+        .unwrap();
+    let file = ntfs.open_file(ubuntu.record).unwrap();
+    let extents = file.data_extents().unwrap();
+    assert!(!extents.is_empty());
+    let total: u64 = extents.iter().map(|e| e.len).sum();
+    assert_eq!(total, file.size());
+
+    // Every extent must be cluster aligned and non-overlapping.
+    for extent in &extents {
+        assert_eq!(extent.offset % 4096, 0);
+        assert!(extent.len > 0);
+    }
+    for pair in extents.windows(2) {
+        assert!(pair[0].offset + pair[0].len < pair[1].offset);
+    }
+
+    // The bytes at the physical extents are the file contents, in order.
+    let expected = pattern(1_500_000, 7);
+    let mut assembled = Vec::new();
+    for extent in &extents {
+        let mut buf = vec![0u8; extent.len as usize];
+        ntfs.device_mut().read(extent.offset, &mut buf).unwrap();
+        assembled.extend_from_slice(&buf);
+    }
+    assembled.truncate(file.size() as usize);
+    assert_eq!(assembled, expected);
+
+    // Sparse and resident files cannot be described as plain extents.
+    let sparse = ntfs
+        .lookup("ISO/Win10_22H2_Russian_x64v1.iso")
+        .unwrap()
+        .unwrap();
+    let sparse = ntfs.open_file(sparse.record).unwrap();
+    assert!(matches!(sparse.data_extents(), Err(Error::Unsupported(_))));
+
+    let hello = ntfs.lookup("hello.txt").unwrap().unwrap();
+    let hello = ntfs.open_file(hello.record).unwrap();
+    assert!(matches!(hello.data_extents(), Err(Error::Unsupported(_))));
+}
+
+#[test]
 fn rejects_non_ntfs_data() {
     struct ZeroDevice;
     impl BlockDevice for ZeroDevice {
