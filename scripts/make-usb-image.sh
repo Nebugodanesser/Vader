@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Create a QEMU-testable raw USB image with the Vader layout:
 #   partition 1: FAT32 ESP (VADERESP) populated from --esp-dir
-#   partition 2: NTFS data (VADER) with /ISO files
+#   partition 2: NTFS data (VADER) with ISO files in the root
 #
 # Usage: scripts/make-usb-image.sh --image PATH [--size 512M] [--esp-dir DIR]
 #                                  [--iso FILE]... [--sparse-iso FILE]...
@@ -74,18 +74,17 @@ $SUDO sync
 $SUDO umount "$mnt_esp"
 
 $SUDO mount -t ntfs-3g "$data_dev" "$mnt_data"
-$SUDO mkdir -p "$mnt_data/ISO"
 for iso in "${isos[@]}"; do
   [ -f "$iso" ] || { echo "error: ISO not found: $iso" >&2; exit 1; }
   name="$(basename "$iso")"
   echo "copying $name..."
-  $SUDO cp "$iso" "$mnt_data/ISO/$name"
+  $SUDO cp "$iso" "$mnt_data/$name"
 done
 for iso in "${sparse_isos[@]}"; do
   [ -f "$iso" ] || { echo "error: ISO not found: $iso" >&2; exit 1; }
   name="$(basename "$iso")"
   bytes="$(stat -c %s "$iso")"
-  $SUDO truncate -s "$bytes" "$mnt_data/ISO/$name"
+  $SUDO truncate -s "$bytes" "$mnt_data/$name"
 done
 $SUDO sync
 $SUDO umount "$mnt_data"

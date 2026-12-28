@@ -2,7 +2,7 @@
 //!
 //! Vader does not rely on a firmware NTFS driver. Instead it reads the raw
 //! `BlockIO` protocol of every present disk/partition, looks for an NTFS boot
-//! sector and lists `\ISO\*.iso` using the `vader-ntfs` reader.
+//! sector and lists `\*.iso` in the volume root using the `vader-ntfs` reader.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -137,7 +137,7 @@ fn read_boot_sector(device: &mut UefiBlockDevice) -> Option<[u8; 512]> {
     Some(sector)
 }
 
-/// Scan every `BlockIO` handle for NTFS volumes and collect `\ISO\*.iso`.
+/// Scan every `BlockIO` handle for NTFS volumes and collect root `\*.iso` files.
 ///
 /// The returned list is sorted case-insensitively by file name.
 pub fn discover_isos() -> Vec<FoundIso> {
@@ -159,13 +159,7 @@ pub fn discover_isos() -> Vec<FoundIso> {
         let Ok(mut ntfs) = Ntfs::open(device) else {
             continue;
         };
-        let Ok(Some(iso_dir)) = ntfs.lookup("ISO") else {
-            continue;
-        };
-        if !iso_dir.is_dir {
-            continue;
-        }
-        let Ok(entries) = ntfs.list_dir(iso_dir.record) else {
+        let Ok(entries) = ntfs.list_dir(vader_ntfs::ROOT_RECORD) else {
             continue;
         };
         for entry in entries {

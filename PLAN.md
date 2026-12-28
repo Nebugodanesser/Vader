@@ -13,7 +13,7 @@ UEFI applications.
 - Rust only (`no_std` + `alloc`) for all UEFI code. No GRUB, no external
   bootloader binaries, no C helpers on the UEFI side.
 - x86_64 UEFI first (OVMF/QEMU and real hardware).
-- USB layout: FAT32 ESP (Vader + assets) + NTFS data partition (`/ISO/*.iso`).
+- USB layout: FAT32 ESP (Vader + assets) + NTFS data partition (ISO files in its root).
 - ISO files are booted as-is, including images larger than 4 GiB and Windows
   images.
 - UI: fullscreen, highest GOP resolution; centered rounded file-selection

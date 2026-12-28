@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Partition and format a USB drive for Vader:
 #   partition 1: FAT32 EFI System Partition (label VADERESP)
-#   partition 2: NTFS data partition with /ISO (label VADER)
+#   partition 2: NTFS data partition for ISO files in its root (label VADER)
 #
 # Usage: sudo scripts/format-usb.sh /dev/sdX [--yes] [--esp-mib 1024]
 #

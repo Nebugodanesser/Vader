@@ -551,7 +551,7 @@ impl Picker {
             );
             let sub = truncate_text(
                 text,
-                "Copy .iso files to the ISO folder on the Vader NTFS volume.",
+                "Copy .iso files to the root of the Vader NTFS volume.",
                 m.small_px,
                 layout.list.width - m.scaled(32.0),
             );

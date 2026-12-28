@@ -5,7 +5,7 @@
 #
 # The device must already contain a FAT32 partition labelled VADERESP and an
 # NTFS partition labelled VADER (see scripts/format-usb.sh). Existing files are
-# kept; ISOs are copied into /ISO on the NTFS partition.
+# kept; ISOs are copied into the root of the NTFS partition.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -91,20 +91,23 @@ $SUDO install -D -m 0644 "$root/esp/EFI/BOOT/BOOTX64.EFI" "$mnt_esp/EFI/BOOT/BOO
 
 if [ "${#isos[@]}" -gt 0 ]; then
   $SUDO mount -t ntfs-3g "$data" "$mnt_data"
-  $SUDO mkdir -p "$mnt_data/ISO"
+  # Older Vader media used an ISO/ directory; keep the new layout clean.
+  if [ -d "$mnt_data/ISO" ]; then
+    $SUDO rm -rf "$mnt_data/ISO"
+  fi
   for iso in "${isos[@]}"; do
     if [ ! -f "$iso" ]; then
       echo "error: ISO not found: $iso" >&2
       exit 1
     fi
     name="$(basename "$iso")"
-    if [ -f "$mnt_data/ISO/$name" ] &&
-       [ "$(stat -c %s "$iso")" = "$(stat -c %s "$mnt_data/ISO/$name")" ]; then
+    if [ -f "$mnt_data/$name" ] &&
+       [ "$(stat -c %s "$iso")" = "$(stat -c %s "$mnt_data/$name")" ]; then
       echo "already present: $name"
       continue
     fi
     echo "copying $name ($(du -h "$iso" | cut -f1))..."
-    $SUDO cp --reflink=auto "$iso" "$mnt_data/ISO/$name"
+    $SUDO cp --reflink=auto "$iso" "$mnt_data/$name"
   done
   $SUDO sync
   $SUDO umount "$mnt_data"
