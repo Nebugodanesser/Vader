@@ -8,9 +8,7 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use vader_ui_core::{
-    Color, Key, Point, PointerButton, Rect, Size, Theme, UiEvent, UiMetrics,
-};
+use vader_ui_core::{Color, Key, Point, PointerButton, Rect, Size, Theme, UiEvent, UiMetrics};
 use vader_ui_text::TextEngine;
 
 use crate::canvas::Canvas;
@@ -204,11 +202,13 @@ impl Picker {
             let max_scroll = n - rows_visible;
             let scroll = self.scroll.min(max_scroll);
             let min_thumb = m.scaled(34.0).max(16).min(track_h);
-            let thumb_h = (((track_h as i64 * rows_visible as i64 + n as i64 / 2) / n as i64) as i32)
+            let thumb_h = (((track_h as i64 * rows_visible as i64 + n as i64 / 2) / n as i64)
+                as i32)
                 .clamp(min_thumb, track_h);
             let usable = track_h - thumb_h;
             let thumb_y = scroll_track.y
-                + ((usable as i64 * scroll as i64 + max_scroll as i64 / 2) / max_scroll as i64) as i32;
+                + ((usable as i64 * scroll as i64 + max_scroll as i64 / 2) / max_scroll as i64)
+                    as i32;
             Some(Rect::new(scroll_track.x, thumb_y, scroll_w, thumb_h))
         } else {
             None
@@ -334,7 +334,8 @@ impl Picker {
             return;
         }
         let rel = (p.y - grab_offset - track.y).clamp(0, usable);
-        let scroll = ((rel as i64 * max_scroll as i64 + usable as i64 / 2) / usable as i64) as usize;
+        let scroll =
+            ((rel as i64 * max_scroll as i64 + usable as i64 / 2) / usable as i64) as usize;
         self.scroll = scroll.min(max_scroll);
     }
 
@@ -460,13 +461,7 @@ impl Picker {
     }
 
     /// Paint the whole screen.
-    pub fn render(
-        &self,
-        canvas: &mut Canvas,
-        screen: Size,
-        theme: &Theme,
-        text: &mut TextEngine,
-    ) {
+    pub fn render(&self, canvas: &mut Canvas, screen: Size, theme: &Theme, text: &mut TextEngine) {
         let layout = self.layout(screen, theme, text);
         let m = layout.metrics;
 
@@ -683,11 +678,7 @@ impl Picker {
                     (theme.badge_border, theme.badge_text)
                 };
                 canvas.fill_rounded_rect(badge, badge_radius, badge_border);
-                canvas.fill_rounded_rect(
-                    badge.inset(1),
-                    (badge_radius - 1).max(0),
-                    row_bg,
-                );
+                canvas.fill_rounded_rect(badge.inset(1), (badge_radius - 1).max(0), row_bg);
                 canvas.draw_text_centered_y(
                     text,
                     badge_x + (badge_w - label_w) / 2,
@@ -716,9 +707,7 @@ impl Picker {
             if let Some(thumb) = layout.scroll_thumb {
                 let track_radius = (layout.scroll_track.width / 2).max(1);
                 canvas.fill_rounded_rect(layout.scroll_track, track_radius, theme.scroll_track);
-                let thumb_hover = self
-                    .pointer
-                    .map_or(false, |p| thumb.contains(p));
+                let thumb_hover = self.pointer.map_or(false, |p| thumb.contains(p));
                 let active = self.scroll_drag.is_some() || thumb_hover;
                 canvas.fill_rounded_rect(
                     thumb,
@@ -776,14 +765,7 @@ impl Picker {
         } else {
             Color::rgba(255, 255, 255, 110)
         };
-        canvas.draw_text_centered_y(
-            text,
-            boot_x,
-            boot_center_y,
-            "Boot",
-            m.body_px,
-            boot_color,
-        );
+        canvas.draw_text_centered_y(text, boot_x, boot_center_y, "Boot", m.body_px, boot_color);
 
         // Pointer, drawn last so it is always on top.
         canvas.reset_clip();

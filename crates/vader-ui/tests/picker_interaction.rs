@@ -11,7 +11,10 @@ fn sample_entries() -> Vec<IsoEntry> {
         ("debian-12.0.0-amd64-netinst.iso", 773_849_088),
         ("debian-13.8.0-amd64-netinst.iso", 794_820_608),
         ("elementaryos-8.1-stable-amd64.20260219.iso", 3_335_405_568),
-        ("en_windows_8.1_with_update_x64_dvd_6051480.iso", 4_320_526_336),
+        (
+            "en_windows_8.1_with_update_x64_dvd_6051480.iso",
+            4_320_526_336,
+        ),
         ("Fedora-Workstation-Live-45-1.4.x86_64.iso", 2_925_092_864),
         ("ubuntu-22.04.5-desktop-amd64.iso", 4_762_707_968),
         ("ubuntu-24.04.4-desktop-amd64.iso", 6_655_619_072),
@@ -31,7 +34,13 @@ fn fixture() -> (Picker, TextEngine, Theme, Size) {
     (picker, text, Theme::vader(), Size::new(1920, 1080))
 }
 
-fn key(picker: &mut Picker, text: &mut TextEngine, theme: &Theme, size: Size, k: Key) -> PickerAction {
+fn key(
+    picker: &mut Picker,
+    text: &mut TextEngine,
+    theme: &Theme,
+    size: Size,
+    k: Key,
+) -> PickerAction {
     picker.handle_event(UiEvent::Key(k), 0, size, theme, text)
 }
 
@@ -40,7 +49,10 @@ fn keyboard_navigation_clamps_and_boots() {
     let (mut picker, mut text, theme, size) = fixture();
 
     assert_eq!(picker.selected_index(), Some(0));
-    assert_eq!(key(&mut picker, &mut text, &theme, size, Key::Up), PickerAction::None);
+    assert_eq!(
+        key(&mut picker, &mut text, &theme, size, Key::Up),
+        PickerAction::None
+    );
     assert_eq!(picker.selected_index(), Some(0));
 
     key(&mut picker, &mut text, &theme, size, Key::Down);
@@ -83,7 +95,10 @@ fn small_screen_scrolls_to_keep_selection_visible() {
     let layout = picker.layout(size, &theme, &text);
     assert!(picker.entries().len() > layout.rows_visible);
     assert!(layout.scroll_thumb.is_some());
-    assert_eq!(picker.hit_row(&layout, layout.row_rect(layout.rows_visible - 1).center()), Some(11));
+    assert_eq!(
+        picker.hit_row(&layout, layout.row_rect(layout.rows_visible - 1).center()),
+        Some(11)
+    );
 
     // First click selects, second click within the double-click window boots.
     let target = layout.row_rect(layout.rows_visible - 1).center();
@@ -93,14 +108,20 @@ fn small_screen_scrolls_to_keep_selection_visible() {
         x: target.x,
         y: target.y,
     };
-    assert_eq!(picker.handle_event(press, 1_000, size, &theme, &mut text), PickerAction::None);
+    assert_eq!(
+        picker.handle_event(press, 1_000, size, &theme, &mut text),
+        PickerAction::None
+    );
     let again = UiEvent::PointerButton {
         button: vader_ui_core::PointerButton::Left,
         pressed: true,
         x: target.x,
         y: target.y,
     };
-    assert_eq!(picker.handle_event(again, 1_200, size, &theme, &mut text), PickerAction::Boot(11));
+    assert_eq!(
+        picker.handle_event(again, 1_200, size, &theme, &mut text),
+        PickerAction::Boot(11)
+    );
 }
 
 #[test]
@@ -165,7 +186,10 @@ fn scrollbar_click_pages_list() {
     let size = Size::new(800, 600);
     let layout = picker.layout(size, &theme, &text);
     let thumb = layout.scroll_thumb.expect("scrollable list");
-    let p = Point::new(layout.scroll_track.center().x, layout.scroll_track.bottom() - 2);
+    let p = Point::new(
+        layout.scroll_track.center().x,
+        layout.scroll_track.bottom() - 2,
+    );
     assert!(p.y > thumb.bottom());
 
     let press = UiEvent::PointerButton {
@@ -213,9 +237,18 @@ fn empty_picker_ignores_boot_but_escapes() {
     let mut text = TextEngine::new(INTER).unwrap();
     let theme = Theme::vader();
     let size = Size::new(1920, 1080);
-    assert_eq!(key(&mut picker, &mut text, &theme, size, Key::Down), PickerAction::None);
-    assert_eq!(key(&mut picker, &mut text, &theme, size, Key::Enter), PickerAction::None);
-    assert_eq!(key(&mut picker, &mut text, &theme, size, Key::Escape), PickerAction::Reboot);
+    assert_eq!(
+        key(&mut picker, &mut text, &theme, size, Key::Down),
+        PickerAction::None
+    );
+    assert_eq!(
+        key(&mut picker, &mut text, &theme, size, Key::Enter),
+        PickerAction::None
+    );
+    assert_eq!(
+        key(&mut picker, &mut text, &theme, size, Key::Escape),
+        PickerAction::Reboot
+    );
 
     // Rendering an empty state must not panic and keeps the backdrop black.
     let mut canvas = Canvas::new(size);
@@ -224,7 +257,10 @@ fn empty_picker_ignores_boot_but_escapes() {
     let layout = picker.layout(size, &theme, &text);
     let border_w = layout.metrics.scaled(1.4).max(1);
     assert_eq!(
-        canvas.pixel((layout.panel.x + border_w / 2) as u32, layout.panel.center().y as u32),
+        canvas.pixel(
+            (layout.panel.x + border_w / 2) as u32,
+            layout.panel.center().y as u32
+        ),
         theme.panel_border
     );
     assert_eq!(
@@ -236,7 +272,13 @@ fn empty_picker_ignores_boot_but_escapes() {
 #[test]
 fn renders_all_supported_resolutions() {
     let (picker, mut text, theme, _) = fixture();
-    for (w, h) in [(640, 480), (800, 600), (1280, 720), (1920, 1080), (3840, 2160)] {
+    for (w, h) in [
+        (640, 480),
+        (800, 600),
+        (1280, 720),
+        (1920, 1080),
+        (3840, 2160),
+    ] {
         let size = Size::new(w, h);
         let mut canvas = Canvas::new(size);
         picker.render(&mut canvas, size, &theme, &mut text);
@@ -246,6 +288,9 @@ fn renders_all_supported_resolutions() {
         assert!(layout.panel.bottom() <= h as i32);
         assert!(layout.boot_button.right() <= layout.panel.right());
         // The panel corners are rounded away: the outer corner pixel is backdrop.
-        assert_eq!(canvas.pixel(layout.panel.x as u32, layout.panel.y as u32), Color::BLACK);
+        assert_eq!(
+            canvas.pixel(layout.panel.x as u32, layout.panel.y as u32),
+            Color::BLACK
+        );
     }
 }

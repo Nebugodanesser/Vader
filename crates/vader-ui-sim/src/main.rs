@@ -56,7 +56,8 @@ fn parse_args() -> Result<Options, String> {
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut next = |name: &str| -> Result<String, String> {
-            args.next().ok_or_else(|| format!("missing value for {name}"))
+            args.next()
+                .ok_or_else(|| format!("missing value for {name}"))
         };
         match arg.as_str() {
             "--width" => opts.width = next("--width")?.parse().map_err(|_| "bad --width")?,
@@ -153,13 +154,7 @@ fn run(opts: Options) -> Result<(), String> {
     // Drive the widget through the same public event path as the UEFI app.
     if let Some(select) = opts.select {
         for _ in 0..select {
-            picker.handle_event(
-                UiEvent::Key(Key::Down),
-                0,
-                size,
-                &theme,
-                &mut text,
-            );
+            picker.handle_event(UiEvent::Key(Key::Down), 0, size, &theme, &mut text);
         }
     }
     if opts.pointer {
@@ -208,4 +203,3 @@ fn main() -> ExitCode {
         }
     }
 }
-

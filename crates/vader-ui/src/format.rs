@@ -33,15 +33,46 @@ pub fn detect_flavor(name: &str) -> IsoFlavor {
     let lower = name.to_lowercase();
     let file = lower.rsplit(['/', '\\']).next().unwrap_or(&lower);
 
-    if file.contains("windows") || file.starts_with("win") || file.contains("win10") || file.contains("win11") {
+    if file.contains("windows")
+        || file.starts_with("win")
+        || file.contains("win10")
+        || file.contains("win11")
+    {
         return IsoFlavor::Windows;
     }
 
     const LINUX_HINTS: &[&str] = &[
-        "ubuntu", "debian", "fedora", "centos", "elementary", "arch", "mint", "manjaro",
-        "kali", "opensuse", "suse", "rocky", "alma", "rhel", "redhat", "linux", "gentoo",
-        "void", "nixos", "tails", "kubuntu", "xubuntu", "lubuntu", "pop", "zorin", "slackware",
-        "oracle", "alpine", "endless", "mx", "antiX",
+        "ubuntu",
+        "debian",
+        "fedora",
+        "centos",
+        "elementary",
+        "arch",
+        "mint",
+        "manjaro",
+        "kali",
+        "opensuse",
+        "suse",
+        "rocky",
+        "alma",
+        "rhel",
+        "redhat",
+        "linux",
+        "gentoo",
+        "void",
+        "nixos",
+        "tails",
+        "kubuntu",
+        "xubuntu",
+        "lubuntu",
+        "pop",
+        "zorin",
+        "slackware",
+        "oracle",
+        "alpine",
+        "endless",
+        "mx",
+        "antiX",
     ];
     if LINUX_HINTS.iter().any(|hint| file.contains(hint)) {
         return IsoFlavor::Linux;
@@ -108,7 +139,10 @@ mod tests {
 
     #[test]
     fn detects_flavors() {
-        assert_eq!(detect_flavor("Win10_22H2_Russian_x64v1.iso"), IsoFlavor::Windows);
+        assert_eq!(
+            detect_flavor("Win10_22H2_Russian_x64v1.iso"),
+            IsoFlavor::Windows
+        );
         assert_eq!(
             detect_flavor("Windows11_Client_x64_ru-ru_26300_9457.iso"),
             IsoFlavor::Windows
@@ -117,9 +151,18 @@ mod tests {
             detect_flavor("en_windows_8.1_with_update_x64_dvd_6051480.iso"),
             IsoFlavor::Windows
         );
-        assert_eq!(detect_flavor("ubuntu-24.04.4-desktop-amd64.iso"), IsoFlavor::Linux);
-        assert_eq!(detect_flavor("Fedora-Workstation-Live-45-1.4.x86_64.iso"), IsoFlavor::Linux);
-        assert_eq!(detect_flavor("elementaryos-8.1-stable-amd64.iso"), IsoFlavor::Linux);
+        assert_eq!(
+            detect_flavor("ubuntu-24.04.4-desktop-amd64.iso"),
+            IsoFlavor::Linux
+        );
+        assert_eq!(
+            detect_flavor("Fedora-Workstation-Live-45-1.4.x86_64.iso"),
+            IsoFlavor::Linux
+        );
+        assert_eq!(
+            detect_flavor("elementaryos-8.1-stable-amd64.iso"),
+            IsoFlavor::Linux
+        );
         assert_eq!(detect_flavor("mystery.iso"), IsoFlavor::Other);
     }
 }

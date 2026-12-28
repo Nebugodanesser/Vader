@@ -142,7 +142,13 @@ mod tests {
 
     #[test]
     fn metrics_respect_minimum_font_size() {
-        for (w, h) in [(640, 480), (800, 600), (1366, 768), (1920, 1080), (3840, 2160)] {
+        for (w, h) in [
+            (640, 480),
+            (800, 600),
+            (1366, 768),
+            (1920, 1080),
+            (3840, 2160),
+        ] {
             let m = UiMetrics::for_screen(Size::new(w, h));
             assert!(m.body_px >= 18, "{w}x{h}: body {}", m.body_px);
             assert!(m.small_px >= 18, "{w}x{h}: small {}", m.small_px);

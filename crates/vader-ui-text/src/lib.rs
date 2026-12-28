@@ -90,7 +90,11 @@ impl TextEngine {
                 libm::roundf(lm.descent) as i32,
                 libm::roundf(lm.new_line_size) as i32,
             ),
-            None => ((size * 0.8) as i32, -(size * 0.2) as i32, (size * 1.2) as i32),
+            None => (
+                (size * 0.8) as i32,
+                -(size * 0.2) as i32,
+                (size * 1.2) as i32,
+            ),
         };
         TextMetrics {
             width: libm::roundf(pen) as i32,

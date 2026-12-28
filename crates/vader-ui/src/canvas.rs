@@ -132,10 +132,7 @@ impl Canvas {
         if rect.width <= 0 || rect.height <= 0 || color.a == 0 {
             return;
         }
-        let radius = radius
-            .max(0)
-            .min(rect.width / 2)
-            .min(rect.height / 2);
+        let radius = radius.max(0).min(rect.width / 2).min(rect.height / 2);
         if radius == 0 {
             self.fill_rect(rect, color);
             return;

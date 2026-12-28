@@ -11,13 +11,11 @@ extern crate alloc;
 pub mod canvas;
 pub mod cursor;
 pub mod format;
+pub mod notice;
 pub mod picker;
 
 pub use canvas::Canvas;
 pub use cursor::draw_cursor;
-pub use format::{
-    detect_flavor, flavor_label, format_size, truncate_text, IsoFlavor,
-};
-pub use picker::{
-    IsoEntry, Picker, PickerAction, PickerLayout,
-};
+pub use format::{detect_flavor, flavor_label, format_size, truncate_text, IsoFlavor};
+pub use notice::{render_notice, Notice};
+pub use picker::{IsoEntry, Picker, PickerAction, PickerLayout};

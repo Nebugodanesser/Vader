@@ -1,0 +1,20 @@
+[package]
+name = "vader"
+description = "Vader: a pure-Rust UEFI ISO boot manager"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "vader"
+path = "src/main.rs"
+
+[dependencies]
+uefi = { version = "0.42.0", features = ["alloc", "global_allocator", "logger", "panic_handler"] }
+vader-ui = { workspace = true }
+vader-ui-core = { workspace = true }
+vader-ui-text = { workspace = true }
+vader-ui-uefi = { path = "../vader-ui-uefi" }
