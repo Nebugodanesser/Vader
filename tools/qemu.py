@@ -8,6 +8,7 @@ or mouse input from the command line.
 Examples:
     tools/qemu.py start --esp esp --iso ~/Downloads
     tools/qemu.py start --esp esp --data image.raw --resolution 1024x768
+    tools/qemu.py start --esp esp --display gtk
     tools/qemu.py shot  shot.png
     tools/qemu.py key   Down Down Enter
     tools/qemu.py mouse 900 420
@@ -222,7 +223,7 @@ def cmd_start(args) -> int:
         qemu += ["-device", "usb-mouse,id=vader-mouse"]
     qemu += display_args + [
         "-display",
-        "none",
+        args.display,
         "-no-reboot",
         "-qmp",
         f"unix:{qmp_path()},server=on,wait=off",
@@ -385,6 +386,7 @@ def main() -> int:
     p.add_argument("--machine", default="q35")
     p.add_argument("--vga", default="std")
     p.add_argument("--resolution", metavar="WxH", help="use a fixed screen resolution (currently 1024x768 via cirrus)")
+    p.add_argument("--display", default="none", help="QEMU display backend (none, gtk, sdl, ...); default is headless")
     p.add_argument("--ovmf-code", default=OVMF_CODE)
     p.add_argument("--ovmf-vars", default=OVMF_VARS)
     p.add_argument("--no-kvm", dest="kvm", action="store_false")
