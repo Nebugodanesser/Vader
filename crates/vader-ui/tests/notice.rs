@@ -2,13 +2,13 @@ use vader_ui::{render_notice, Canvas, Notice};
 use vader_ui_core::{Color, Size, Theme};
 use vader_ui_text::TextEngine;
 
-const INTER: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.otf");
+const JETBRAINS_MONO: &[u8] = include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf");
 
 #[test]
 fn notice_renders_on_black_with_accent() {
     let size = Size::new(1920, 1080);
     let theme = Theme::vader();
-    let mut text = TextEngine::new(INTER).unwrap();
+    let mut text = TextEngine::new(JETBRAINS_MONO).unwrap();
     let mut canvas = Canvas::new(size);
     render_notice(
         &mut canvas,
@@ -38,7 +38,7 @@ fn notice_handles_tiny_screens_and_long_text() {
     for (w, h) in [(640, 480), (800, 600), (3840, 2160)] {
         let size = Size::new(w, h);
         let theme = Theme::vader();
-        let mut text = TextEngine::new(INTER).unwrap();
+        let mut text = TextEngine::new(JETBRAINS_MONO).unwrap();
         let mut canvas = Canvas::new(size);
         let long = "x".repeat(500);
         render_notice(

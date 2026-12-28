@@ -17,7 +17,7 @@ UEFI applications.
 - ISO files are booted as-is, including images larger than 4 GiB and Windows
   images.
 - UI: fullscreen, highest GOP resolution; centered rounded file-selection
-  panel with small screen margins; Inter Regular; black background, white text,
+  panel with small screen margins; JetBrains Mono Regular; black background, white text,
   cyan accents for hover/selection/active elements.
 - Repository, commits, docs and releases are in English.
 - License: MIT.
@@ -26,7 +26,7 @@ UEFI applications.
 
 ### M0 - Repository bootstrap
 
-- Workspace, licenses, editor/CI config, Inter asset, repository description
+- Workspace, licenses, editor/CI config, JetBrains Mono asset, repository description
   and topics.
 - Demo: `git log`, GitHub repository page.
 
@@ -35,7 +35,7 @@ UEFI applications.
 Crates:
 
 - `vader-ui-core`: geometry, colors, theme, input events, shared types.
-- `vader-ui-text`: Inter loading, glyph rasterization, cache, text metrics.
+- `vader-ui-text`: JetBrains Mono loading, glyph rasterization, cache, text metrics.
 - `vader-ui`: software RGBA canvas, rounded shapes, widgets, ISO file picker
   (centered rounded panel, keyboard/mouse navigation, scrolling, hover/active
   states).

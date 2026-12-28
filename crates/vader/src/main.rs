@@ -23,7 +23,7 @@ use vader_ui_uefi::{GopRenderer, InputDevices};
 mod loader;
 mod volume;
 
-const INTER: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.otf");
+const JETBRAINS_MONO: &[u8] = include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf");
 
 /// Owned strings for a full-screen notice panel.
 struct NoticeData {
@@ -77,10 +77,10 @@ fn run() -> uefi::Result<()> {
     let size: Size = renderer.size();
     let theme = Theme::vader();
 
-    let mut text = match TextEngine::new(INTER) {
+    let mut text = match TextEngine::new(JETBRAINS_MONO) {
         Ok(t) => t,
         Err(_) => {
-            uefi::println!("Vader: embedded Inter font failed to parse");
+            uefi::println!("Vader: embedded JetBrains Mono font failed to parse");
             return Err(uefi::Status::LOAD_ERROR.into());
         }
     };

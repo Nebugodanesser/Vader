@@ -14,7 +14,7 @@ use vader_ui::{Canvas, IsoEntry, Picker};
 use vader_ui_core::{Key, Point, Size, Theme, UiEvent};
 use vader_ui_text::TextEngine;
 
-const INTER: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.otf");
+const JETBRAINS_MONO: &[u8] = include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf");
 
 struct Options {
     width: u32,
@@ -143,7 +143,7 @@ fn write_png(path: &Path, canvas: &Canvas) -> Result<(), String> {
 fn run(opts: Options) -> Result<(), String> {
     let size = Size::new(opts.width, opts.height);
     let theme = Theme::vader();
-    let mut text = TextEngine::new(INTER).map_err(|e| format!("font: {e:?}"))?;
+    let mut text = TextEngine::new(JETBRAINS_MONO).map_err(|e| format!("font: {e:?}"))?;
     let entries = if opts.empty {
         Vec::new()
     } else {

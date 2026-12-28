@@ -2,7 +2,7 @@ use vader_ui::{Canvas, IsoEntry, Picker, PickerAction};
 use vader_ui_core::{Color, Key, Point, Size, Theme, UiEvent};
 use vader_ui_text::TextEngine;
 
-const INTER: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.otf");
+const JETBRAINS_MONO: &[u8] = include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf");
 
 fn sample_entries() -> Vec<IsoEntry> {
     const NAMES: [(&str, u64); 12] = [
@@ -30,7 +30,7 @@ fn sample_entries() -> Vec<IsoEntry> {
 
 fn fixture() -> (Picker, TextEngine, Theme, Size) {
     let picker = Picker::new(sample_entries());
-    let text = TextEngine::new(INTER).expect("Inter font");
+    let text = TextEngine::new(JETBRAINS_MONO).expect("JetBrains Mono font");
     (picker, text, Theme::vader(), Size::new(1920, 1080))
 }
 
@@ -234,7 +234,7 @@ fn scrollbar_click_pages_list() {
 #[test]
 fn empty_picker_ignores_boot_but_escapes() {
     let mut picker = Picker::new(Vec::new());
-    let mut text = TextEngine::new(INTER).unwrap();
+    let mut text = TextEngine::new(JETBRAINS_MONO).unwrap();
     let theme = Theme::vader();
     let size = Size::new(1920, 1080);
     assert_eq!(
@@ -287,6 +287,13 @@ fn renders_all_supported_resolutions() {
         assert!(layout.panel.right() <= w as i32);
         assert!(layout.panel.bottom() <= h as i32);
         assert!(layout.boot_button.right() <= layout.panel.right());
+        // Rows span the full content width and the one-line title never
+        // collides with the image counter.
+        assert_eq!(layout.row_width, layout.list.width);
+        assert_eq!(layout.row_rect(0).right(), layout.content.right());
+        let title_w = text.width("Vader · ISO boot manager", layout.title_px);
+        let count_w = text.width("12 ISO images", layout.metrics.small_px);
+        assert!(title_w + count_w <= layout.content.width);
         // The panel corners are rounded away: the outer corner pixel is backdrop.
         assert_eq!(
             canvas.pixel(layout.panel.x as u32, layout.panel.y as u32),

@@ -133,11 +133,11 @@ impl TextEngine {
 mod tests {
     use super::*;
 
-    const INTER: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.otf");
+    const JETBRAINS_MONO: &[u8] = include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf");
 
     #[test]
-    fn parses_inter_and_measures() {
-        let engine = TextEngine::new(INTER).expect("Inter font must parse");
+    fn parses_jetbrains_mono_and_measures() {
+        let engine = TextEngine::new(JETBRAINS_MONO).expect("JetBrains Mono font must parse");
         let m = engine.measure("Vader", 22);
         assert!(m.width > 40 && m.width < 120, "width was {}", m.width);
         assert!(m.ascent >= 18, "ascent was {}", m.ascent);
@@ -147,7 +147,7 @@ mod tests {
 
     #[test]
     fn caches_and_rasterizes_glyphs() {
-        let mut engine = TextEngine::new(INTER).unwrap();
+        let mut engine = TextEngine::new(JETBRAINS_MONO).unwrap();
         let a = engine.glyph('A', 24);
         assert!(a.width > 0 && a.height > 0);
         assert_eq!(a.bitmap.len(), a.width * a.height);
@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn supports_cyrillic_names() {
-        let engine = TextEngine::new(INTER).unwrap();
+        let engine = TextEngine::new(JETBRAINS_MONO).unwrap();
         let m = engine.measure("Windows11_Client_x64_ru-ru.iso", 22);
         assert!(m.width > 100);
         let cyr = engine.measure("Установка", 22);

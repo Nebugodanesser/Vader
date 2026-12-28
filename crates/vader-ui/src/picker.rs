@@ -16,6 +16,7 @@ use crate::cursor::draw_cursor;
 use crate::format::{detect_flavor, format_size, truncate_text, IsoFlavor};
 
 const DOUBLE_CLICK_MS: u64 = 500;
+const TITLE_TEXT: &str = "Vader · ISO boot manager";
 
 /// One ISO image shown in the picker.
 #[derive(Clone, Debug)]
@@ -63,8 +64,8 @@ pub struct PickerLayout {
     pub hint: &'static str,
     pub hint_baseline: i32,
     pub title_baseline: i32,
-    pub subtitle_baseline: i32,
     pub count_baseline: i32,
+    pub title_px: u32,
 }
 
 impl PickerLayout {
@@ -154,14 +155,25 @@ impl Picker {
             (panel.height - 2 * m.pad).max(1),
         );
 
-        let title_m = text.measure("Vader", m.title_px);
         let small_m = text.measure("Ag", m.small_px);
-        let title_line_h = title_m.line_height.max(m.title_px as i32);
-        let sub_gap = m.scaled(4.0);
-        let header_h = title_line_h + sub_gap + small_m.line_height;
+        let count_text = match self.entries.len() {
+            0 => String::from("No images"),
+            1 => String::from("1 ISO image"),
+            n => format!("{n} ISO images"),
+        };
+        let count_w = text.width(&count_text, m.small_px);
+        let title_gap = m.scaled(16.0).max(8);
+        let title_avail = (content.width - count_w - title_gap).max(1);
+        let mut title_px = m.title_px;
+        while title_px > 18 && text.width(TITLE_TEXT, title_px) > title_avail {
+            title_px -= 1;
+        }
+        let title_m = text.measure(TITLE_TEXT, title_px);
+        let title_line_h = title_m.line_height.max(title_px as i32);
+        let header_h = title_line_h;
         let header = Rect::new(content.x, content.y, content.width, header_h);
         let title_baseline = content.y + title_m.ascent;
-        let subtitle_baseline = content.y + title_line_h + sub_gap + small_m.ascent;
+        let count_baseline = content.y + (title_line_h + small_m.ascent + small_m.descent) / 2;
 
         let boot_m = text.measure("Boot", m.body_px);
         let button_h = (boot_m.line_height + m.scaled(22.0)).max(m.scaled(46.0));
@@ -187,8 +199,7 @@ impl Picker {
         };
 
         let scroll_w = m.scaled(10.0).max(6);
-        let scroll_gap = m.scaled(10.0).max(4);
-        let row_width = (list.width - scroll_w - scroll_gap).max(1);
+        let row_width = list.width.max(1);
         let track_h = (list.height - m.scaled(4.0)).max(0);
         let scroll_track = Rect::new(
             list.right() - scroll_w,
@@ -230,7 +241,6 @@ impl Picker {
             }
         }
         let hint_baseline = footer_y + (button_h + small_m.ascent + small_m.descent) / 2;
-        let count_baseline = subtitle_baseline;
 
         PickerLayout {
             screen,
@@ -250,8 +260,8 @@ impl Picker {
             hint,
             hint_baseline,
             title_baseline,
-            subtitle_baseline,
             count_baseline,
+            title_px,
         }
     }
 
@@ -479,33 +489,22 @@ impl Picker {
 
         let small_m = text.measure("Ag", m.small_px);
 
-        // Header.
+        // Header: one line with the brand and a count on the right.
         let content = layout.content;
-        let title_w = canvas.draw_text(
+        let brand_w = canvas.draw_text(
             text,
             content.x,
             layout.title_baseline,
             "Vader",
-            m.title_px,
+            layout.title_px,
             theme.text,
-        );
-        let dot = (m.title_px as i32 / 7).max(6);
-        canvas.fill_rounded_rect(
-            Rect::new(
-                content.x + title_w + m.scaled(8.0),
-                layout.title_baseline - dot,
-                dot,
-                dot,
-            ),
-            dot / 2,
-            theme.accent,
         );
         canvas.draw_text(
             text,
-            content.x,
-            layout.subtitle_baseline,
-            "ISO Boot Manager",
-            m.small_px,
+            content.x + brand_w,
+            layout.title_baseline,
+            &TITLE_TEXT["Vader".len()..],
+            layout.title_px,
             theme.accent,
         );
         let count_text = match self.entries.len() {
@@ -521,18 +520,6 @@ impl Picker {
             &count_text,
             m.small_px,
             theme.text_muted,
-        );
-
-        let line_h = m.scaled(1.0).max(1);
-        let header_gap = m.scaled(18.0).max(8);
-        canvas.fill_rect(
-            Rect::new(
-                content.x,
-                layout.list.y - header_gap / 2 - line_h / 2,
-                content.width,
-                line_h,
-            ),
-            theme.divider,
         );
 
         // List.
@@ -603,25 +590,6 @@ impl Picker {
                     theme.panel
                 };
 
-                if selected || hovered {
-                    let bar_w = m.scaled(4.0).max(3);
-                    let bar = Rect::new(
-                        row.x + m.scaled(6.0),
-                        row.y + m.scaled(12.0),
-                        bar_w,
-                        (row.height - m.scaled(24.0)).max(2),
-                    );
-                    canvas.fill_rounded_rect(
-                        bar,
-                        bar_w / 2,
-                        if selected {
-                            theme.accent
-                        } else {
-                            theme.accent.with_alpha(185)
-                        },
-                    );
-                }
-
                 let primary = if selected || hovered {
                     theme.accent
                 } else {
@@ -647,7 +615,12 @@ impl Picker {
 
                 let size_text = format_size(entry.size);
                 let size_w = text.width(&size_text, m.small_px);
-                let size_x = row.right() - m.scaled(18.0) - size_w;
+                let scroll_inset = if layout.scroll_thumb.is_some() {
+                    layout.scroll_track.width + m.scaled(8.0)
+                } else {
+                    0
+                };
+                let size_x = row.right() - m.scaled(18.0) - scroll_inset - size_w;
                 let size_color = if selected {
                     theme.text
                 } else {
@@ -721,17 +694,7 @@ impl Picker {
             }
         }
 
-        // Footer divider, hints and the Boot button.
-        let footer_gap = m.scaled(14.0).max(8);
-        canvas.fill_rect(
-            Rect::new(
-                content.x,
-                layout.footer.y - footer_gap / 2 - line_h / 2,
-                content.width,
-                line_h,
-            ),
-            theme.divider,
-        );
+        // Footer hints and the Boot button.
         canvas.draw_text(
             text,
             content.x,
