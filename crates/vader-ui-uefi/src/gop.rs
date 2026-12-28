@@ -32,7 +32,52 @@ impl From<uefi::Error> for RenderError {
 enum Layout {
     Rgb,
     Bgr,
-    Bitmask(PixelBitmask),
+    Bitmask(PixelBitmask, usize),
+}
+
+impl Layout {
+    fn from_pixel_format(format: PixelFormat, bitmask: Option<PixelBitmask>) -> Option<Self> {
+        match format {
+            PixelFormat::Rgb => Some(Layout::Rgb),
+            PixelFormat::Bgr => Some(Layout::Bgr),
+            PixelFormat::Bitmask => {
+                let mask = bitmask?;
+                Some(Layout::Bitmask(mask, bitmask_bytes(mask)))
+            }
+            PixelFormat::BltOnly => None,
+        }
+    }
+
+    fn bytes_per_pixel(self) -> usize {
+        match self {
+            Layout::Rgb | Layout::Bgr => 4,
+            Layout::Bitmask(_, bytes) => bytes,
+        }
+    }
+
+    /// Pack one RGBA pixel into the framebuffer's native integer value.
+    fn pack(self, c: vader_ui_core::Color) -> u32 {
+        match self {
+            Layout::Rgb => (c.r as u32) | ((c.g as u32) << 8) | ((c.b as u32) << 16),
+            Layout::Bgr => (c.b as u32) | ((c.g as u32) << 8) | ((c.r as u32) << 16),
+            Layout::Bitmask(mask, _) => {
+                pack_channel(c.r, mask.red)
+                    | pack_channel(c.g, mask.green)
+                    | pack_channel(c.b, mask.blue)
+            }
+        }
+    }
+}
+
+/// Bytes occupied by one pixel in a bitmask format.
+///
+/// Firmware commonly uses bitmask formats for packed 16-bit (RGB565) and
+/// 24-bit (BGR888) scanlines, not just 32-bit pixels, so derive the pixel
+/// width from the highest bit present in the color masks.
+fn bitmask_bytes(mask: PixelBitmask) -> usize {
+    let combined = mask.red | mask.green | mask.blue | mask.reserved;
+    let bits = 32 - combined.leading_zeros();
+    (((bits as usize) + 7) / 8).clamp(1, 4)
 }
 
 /// Owns the GOP protocol and selected mode, and converts software canvases
@@ -59,14 +104,10 @@ impl GopRenderer {
             };
             for mode in gop.modes() {
                 let info = mode.info();
-                let layout = match info.pixel_format() {
-                    PixelFormat::Rgb => Layout::Rgb,
-                    PixelFormat::Bgr => Layout::Bgr,
-                    PixelFormat::Bitmask => match info.pixel_bitmask() {
-                        Some(mask) => Layout::Bitmask(mask),
-                        None => continue,
-                    },
-                    PixelFormat::BltOnly => continue,
+                let Some(layout) =
+                    Layout::from_pixel_format(info.pixel_format(), info.pixel_bitmask())
+                else {
+                    continue;
                 };
                 let (w, h) = info.resolution();
                 let area = w * h;
@@ -90,15 +131,8 @@ impl GopRenderer {
         gop.set_mode(&mode)?;
         let info = gop.current_mode_info();
         let (width, height) = info.resolution();
-        let layout = match info.pixel_format() {
-            PixelFormat::Rgb => Layout::Rgb,
-            PixelFormat::Bgr => Layout::Bgr,
-            PixelFormat::Bitmask => match info.pixel_bitmask() {
-                Some(mask) => Layout::Bitmask(mask),
-                None => return Err(RenderError::NoUsableMode),
-            },
-            PixelFormat::BltOnly => return Err(RenderError::NoUsableMode),
-        };
+        let layout = Layout::from_pixel_format(info.pixel_format(), info.pixel_bitmask())
+            .ok_or(RenderError::NoUsableMode)?;
         let _ = &mut gop;
         let stride = info.stride();
         Ok(Self {
@@ -132,57 +166,36 @@ impl GopRenderer {
         let width = self.width as usize;
         let height = self.height as usize;
         let layout = self.layout;
+        let pixel_bytes = layout.bytes_per_pixel();
+        let row_bytes = stride
+            .checked_mul(pixel_bytes)
+            .ok_or(RenderError::NoUsableMode)?;
         let pixels = canvas.pixels();
 
-        // Build one row at a time in the framebuffer's native 32-bit layout.
-        let mut row = Vec::with_capacity(stride);
-        row.resize(stride, 0u32);
+        // Build one row at a time in the framebuffer's native pixel layout.
+        let mut row = Vec::new();
+        row.resize(row_bytes, 0u8);
         let mut fb = self.gop.frame_buffer();
         let base = fb.as_mut_ptr();
         let fb_bytes = fb.size();
 
         for y in 0..height {
+            row.fill(0);
             let src_row = &pixels[y * width..(y + 1) * width];
-            match layout {
-                Layout::Rgb => {
-                    for (dst, c) in row.iter_mut().zip(src_row.iter()) {
-                        *dst = (c.r as u32) | ((c.g as u32) << 8) | ((c.b as u32) << 16);
-                    }
-                    for dst in row.iter_mut().skip(width) {
-                        *dst = 0;
-                    }
-                }
-                Layout::Bgr => {
-                    for (dst, c) in row.iter_mut().zip(src_row.iter()) {
-                        *dst = (c.b as u32) | ((c.g as u32) << 8) | ((c.r as u32) << 16);
-                    }
-                    for dst in row.iter_mut().skip(width) {
-                        *dst = 0;
-                    }
-                }
-                Layout::Bitmask(mask) => {
-                    for (dst, c) in row.iter_mut().zip(src_row.iter()) {
-                        let r = pack_channel(c.r, mask.red);
-                        let g = pack_channel(c.g, mask.green);
-                        let b = pack_channel(c.b, mask.blue);
-                        *dst = r | g | b;
-                    }
-                    for dst in row.iter_mut().skip(width) {
-                        *dst = 0;
-                    }
-                }
+            for (x, c) in src_row.iter().enumerate() {
+                let packed = layout.pack(*c).to_le_bytes();
+                let start = x * pixel_bytes;
+                row[start..start + pixel_bytes].copy_from_slice(&packed[..pixel_bytes]);
             }
-            let row_offset = y * stride * 4;
-            if row_offset + stride * 4 > fb_bytes {
+            let row_offset = y.checked_mul(row_bytes).ok_or(RenderError::NoUsableMode)?;
+            let end = row_offset + row_bytes;
+            if end > fb_bytes {
                 break;
             }
             // SAFETY: the offset and length were bounds-checked against the
             // framebuffer size, and `base` comes from the GOP framebuffer.
             unsafe {
-                let dst = base.add(row_offset).cast::<u32>();
-                for (i, value) in row.iter().enumerate() {
-                    dst.add(i).write_volatile(*value);
-                }
+                core::ptr::copy_nonoverlapping(row.as_ptr(), base.add(row_offset), row_bytes);
             }
         }
         Ok(())
