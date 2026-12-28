@@ -305,6 +305,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "vader-boot"
+version = "0.1.0"
+dependencies = [
+ "vader-iso",
+ "vader-ntfs",
+]
+
+[[package]]
 name = "vader-iso"
 version = "0.1.0"
 

@@ -1,0 +1,13 @@
+[package]
+name = "vader-boot"
+description = "Boot planning for Vader: device-mapper tables, initrd injection and distro profiles"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+vader-iso = { path = "../vader-iso" }
+vader-ntfs = { path = "../vader-ntfs" }
