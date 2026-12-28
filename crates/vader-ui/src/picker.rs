@@ -478,8 +478,6 @@ impl Picker {
             theme.panel,
         );
 
-        let small_m = text.measure("Ag", m.small_px);
-
         // Header: one line with the brand and a count on the right.
         let content = layout.content;
         let brand_w = canvas.draw_text(
@@ -559,7 +557,7 @@ impl Picker {
                 let hovered = self.hovered == Some(idx);
                 let row_center_y = row.y + row.height / 2;
 
-                let row_bg = if selected {
+                if selected {
                     let border = theme.accent.with_alpha(155);
                     canvas.fill_rounded_rect(row, m.row_radius, border);
                     canvas.fill_rounded_rect(
@@ -567,7 +565,6 @@ impl Picker {
                         (m.row_radius - row_border_w).max(0),
                         selected_fill,
                     );
-                    selected_fill
                 } else if hovered {
                     let border = theme.accent.with_alpha(95);
                     canvas.fill_rounded_rect(row, m.row_radius, border);
@@ -576,10 +573,7 @@ impl Picker {
                         (m.row_radius - row_border_w).max(0),
                         hover_fill,
                     );
-                    hover_fill
-                } else {
-                    theme.panel
-                };
+                }
 
                 let primary = if selected || hovered {
                     theme.accent
@@ -626,30 +620,31 @@ impl Picker {
                     size_color,
                 );
 
-                // Flavor badge.
+                // Flavor badge: compact black type on an accent pill.
                 let label = entry.flavor.label();
-                let label_w = text.width(label, m.small_px);
-                let badge_pad = m.scaled(9.0).max(6);
+                let badge_px = ((m.small_px * 9 + 5) / 10).max(12);
+                let badge_m = text.measure("Ag", badge_px);
+                let label_w = text.width(label, badge_px);
+                let badge_pad = m.scaled(8.0).max(5);
                 let badge_w = label_w + 2 * badge_pad;
-                let badge_h = small_m.line_height + m.scaled(6.0);
+                let badge_h = badge_m.line_height + m.scaled(5.0);
                 let badge_x = size_x - m.scaled(14.0) - badge_w;
                 let badge_y = row.y + (row.height - badge_h) / 2;
                 let badge = Rect::new(badge_x, badge_y, badge_w, badge_h);
                 let badge_radius = m.scaled(6.0).max(4);
-                let (badge_border, badge_text) = if selected || hovered {
-                    (theme.accent.with_alpha(170), theme.accent)
+                let badge_fill = if selected || hovered {
+                    theme.accent_bright
                 } else {
-                    (theme.badge_border, theme.badge_text)
+                    theme.accent
                 };
-                canvas.fill_rounded_rect(badge, badge_radius, badge_border);
-                canvas.fill_rounded_rect(badge.inset(1), (badge_radius - 1).max(0), row_bg);
+                canvas.fill_rounded_rect(badge, badge_radius, badge_fill);
                 canvas.draw_text_centered_y(
                     text,
                     badge_x + (badge_w - label_w) / 2,
                     badge_y + badge_h / 2,
                     label,
-                    m.small_px,
-                    badge_text,
+                    badge_px,
+                    theme.on_accent,
                 );
 
                 // File name, truncated with an ellipsis if needed.
