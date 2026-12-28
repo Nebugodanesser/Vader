@@ -20,9 +20,39 @@ use vader_ui_core::{Key, Size, Theme, UiEvent};
 use vader_ui_text::TextEngine;
 use vader_ui_uefi::{GopRenderer, InputDevices};
 
+mod loader;
 mod volume;
 
 const INTER: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.otf");
+
+/// Owned strings for a full-screen notice panel.
+struct NoticeData {
+    title: String,
+    body: String,
+    detail: String,
+    hint: String,
+}
+
+fn paint_notice(
+    canvas: &mut Canvas,
+    size: Size,
+    theme: &Theme,
+    text: &mut TextEngine,
+    data: &NoticeData,
+) {
+    render_notice(
+        canvas,
+        size,
+        theme,
+        text,
+        &Notice {
+            title: &data.title,
+            body: &data.body,
+            detail: &data.detail,
+            hint: &data.hint,
+        },
+    );
+}
 
 #[entry]
 fn main() -> Status {
@@ -69,7 +99,7 @@ fn run() -> uefi::Result<()> {
     let entries = catalog
         .iter()
         .map(|iso| IsoEntry::new(iso.name.clone(), iso.size))
-        .collect();
+        .collect::<Vec<_>>();
     let mut picker = Picker::new(entries);
     let mut canvas = Canvas::new(size);
 
@@ -78,7 +108,7 @@ fn run() -> uefi::Result<()> {
     let timer = unsafe { boot::create_event(EventType::TIMER, Tpl::APPLICATION, None, None)? };
     boot::set_timer(&timer, TimerTrigger::Periodic(Duration::from_millis(16)))?;
 
-    let mut notice: Option<String> = None;
+    let mut notice: Option<NoticeData> = None;
     let mut now_ms: u64 = 0;
     let mut dirty = true;
 
@@ -99,8 +129,24 @@ fn run() -> uefi::Result<()> {
             match picker.handle_event(event, now_ms, size, &theme, &mut text) {
                 PickerAction::None => {}
                 PickerAction::Boot(index) => {
-                    if let Some(entry) = picker.entries().get(index) {
-                        notice = Some(entry.name.clone());
+                    if let Some(iso) = catalog.get(index) {
+                        let loading = NoticeData {
+                            title: String::from("Starting boot"),
+                            body: iso.name.clone(),
+                            detail: String::from("Loading the kernel and initrd..."),
+                            hint: String::new(),
+                        };
+                        paint_notice(&mut canvas, size, &theme, &mut text, &loading);
+                        let _ = renderer.present(&canvas);
+                        if let Err(message) = loader::boot_iso(iso) {
+                            notice = Some(NoticeData {
+                                title: String::from("Boot failed"),
+                                body: iso.name.clone(),
+                                detail: message,
+                                hint: String::from("Enter  Back"),
+                            });
+                            dirty = true;
+                        }
                     }
                 }
                 PickerAction::Reboot => {
@@ -110,19 +156,8 @@ fn run() -> uefi::Result<()> {
         }
 
         if dirty {
-            if let Some(name) = &notice {
-                render_notice(
-                    &mut canvas,
-                    size,
-                    &theme,
-                    &mut text,
-                    &Notice {
-                        title: "Boot requested",
-                        body: name,
-                        detail: "The pure-Rust boot engine is connected in the boot milestone.",
-                        hint: "Enter  Back",
-                    },
-                );
+            if let Some(data) = &notice {
+                paint_notice(&mut canvas, size, &theme, &mut text, data);
             } else {
                 picker.render(&mut canvas, size, &theme, &mut text);
             }

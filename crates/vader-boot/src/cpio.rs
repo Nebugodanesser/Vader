@@ -58,6 +58,16 @@ pub fn build(entries: &[Entry]) -> Vec<u8> {
     archive.out
 }
 
+/// Append a `newc` archive to an existing initrd image.
+///
+/// The Linux initramfs unpacker expects the next archive to start on a
+/// four-byte boundary and skips NUL padding between concatenated archives, so
+/// `initrd` is zero-padded to a multiple of four before `archive` is added.
+pub fn append_to_initrd(initrd: &mut Vec<u8>, archive: &[u8]) {
+    pad_to_four(initrd);
+    initrd.extend_from_slice(archive);
+}
+
 /// Pad `data` with zero bytes so that its length is a multiple of four.
 pub fn pad_to_four(data: &mut Vec<u8>) {
     let padding = (4 - data.len() % 4) % 4;
@@ -267,6 +277,25 @@ mod tests {
         );
         assert_eq!(entries[2].data, b"abc");
         assert_eq!(entries[3].data, &[1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn appends_archive_after_four_byte_alignment_padding() {
+        for initial_len in 0..9usize {
+            let archive = build(&[Entry {
+                path: "conf/param.conf".into(),
+                mode: 0o644,
+                data: b"LIVEMEDIA=/dev/mapper/vader\n".to_vec(),
+            }]);
+            let mut initrd: Vec<u8> = (0..initial_len).map(|i| 0x40 + i as u8).collect();
+            append_to_initrd(&mut initrd, &archive);
+            let start = (initial_len + 3) & !3;
+            assert!(initrd[initial_len..start].iter().all(|&b| b == 0));
+            assert_eq!(&initrd[start..], &archive[..]);
+            assert_eq!(start % 4, 0);
+            let entries = parse(&initrd[start..]);
+            assert_eq!(entries[1].name, "conf/param.conf");
+        }
     }
 
     #[test]

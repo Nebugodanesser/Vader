@@ -37,6 +37,7 @@ pub struct UefiBlockDevice {
     block_size: usize,
     media_id: u32,
     blocks: u64,
+    chunk_len: usize,
     scratch: Vec<u8>,
     scratch_offset: usize,
 }
@@ -83,6 +84,7 @@ impl UefiBlockDevice {
             block_size,
             media_id,
             blocks,
+            chunk_len,
             scratch,
             scratch_offset,
         })
@@ -108,7 +110,9 @@ impl BlockDevice for UefiBlockDevice {
         if end > device_bytes {
             return Err(vader_ntfs::Error::Io);
         }
-        let chunk_len = self.scratch.len() - self.scratch_offset;
+        // `scratch` may include alignment slack before the usable window, so
+        // the window length is tracked separately from the backing vector.
+        let chunk_len = self.chunk_len;
         let mut pos = offset;
         let mut copied = 0usize;
         while copied < buf.len() {
