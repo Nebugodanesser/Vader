@@ -7,6 +7,7 @@ or mouse input from the command line.
 
 Examples:
     tools/qemu.py start --esp esp --iso ~/Downloads
+    tools/qemu.py start --esp esp --data image.raw --resolution 1024x768
     tools/qemu.py shot  shot.png
     tools/qemu.py key   Down Down Enter
     tools/qemu.py mouse 900 420
@@ -168,6 +169,25 @@ def cmd_start(args) -> int:
     vars_file = state_dir() / "OVMF_VARS.fd"
     shutil.copyfile(args.ovmf_vars, vars_file)
 
+    if args.resolution:
+        try:
+            width, height = (int(v) for v in args.resolution.lower().split("x", 1))
+        except ValueError:
+            print(f"bad --resolution {args.resolution!r}; expected WIDTHxHEIGHT", file=sys.stderr)
+            return 1
+        if (width, height) != (1024, 768):
+            print(
+                f"unsupported --resolution {args.resolution!r}: "
+                "only 1024x768 is available with the OVMF cirrus adapter",
+                file=sys.stderr,
+            )
+            return 1
+        # OVMF's stdvga driver only exposes its largest VBE mode (2048x2048),
+        # while its cirrus driver exposes exactly 1024x768.
+        display_args = ["-vga", "cirrus"]
+    else:
+        display_args = ["-vga", args.vga]
+
     accel = "kvm" if args.kvm and os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg"
     qemu = [
         args.qemu,
@@ -200,9 +220,7 @@ def cmd_start(args) -> int:
         qemu += ["-device", "usb-tablet,id=vader-tablet"]
     if args.pointer in ("mouse", "both"):
         qemu += ["-device", "usb-mouse,id=vader-mouse"]
-    qemu += [
-        "-vga",
-        args.vga,
+    qemu += display_args + [
         "-display",
         "none",
         "-no-reboot",
@@ -366,6 +384,7 @@ def main() -> int:
     p.add_argument("--qemu", default="qemu-system-x86_64")
     p.add_argument("--machine", default="q35")
     p.add_argument("--vga", default="std")
+    p.add_argument("--resolution", metavar="WxH", help="use a fixed screen resolution (currently 1024x768 via cirrus)")
     p.add_argument("--ovmf-code", default=OVMF_CODE)
     p.add_argument("--ovmf-vars", default=OVMF_VARS)
     p.add_argument("--no-kvm", dest="kvm", action="store_false")
