@@ -1,0 +1,15 @@
+[package]
+name = "vader-ui-sim"
+description = "Host renderer and PNG preview generator for the Vader UI toolkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+vader-ui-core = { workspace = true }
+vader-ui-text = { workspace = true }
+vader-ui = { workspace = true }
+png = "0.17"
