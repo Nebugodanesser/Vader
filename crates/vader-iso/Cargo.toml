@@ -1,0 +1,11 @@
+[package]
+name = "vader-iso"
+description = "Read-only ISO 9660 reader with Rock Ridge and Joliet support"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[dependencies]

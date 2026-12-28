@@ -6,6 +6,7 @@ members = [
     "crates/vader-ui",
     "crates/vader-ui-sim",
     "crates/vader-ntfs",
+    "crates/vader-iso",
     "crates/vader-ui-uefi",
     "crates/vader",
 ]
@@ -15,6 +16,7 @@ default-members = [
     "crates/vader-ui",
     "crates/vader-ui-sim",
     "crates/vader-ntfs",
+    "crates/vader-iso",
 ]
 
 [workspace.package]
