@@ -10,17 +10,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 const HEADER_LEN: usize = 110;
-const S_IFMT: u32 = 0o170000;
-const S_IFDIR: u32 = 0o040000;
 const S_IFREG: u32 = 0o100000;
-const DIR_MODE: u32 = S_IFDIR | 0o755;
 const TRAILER_NAME: &str = "TRAILER!!!";
 
 /// One entry to append to a cpio archive.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
-    /// Path inside the initramfs. A leading `/` is optional; parent
-    /// directories are emitted automatically.
+    /// Path inside the initramfs. A leading `/` is optional.
     pub path: String,
     /// Permission bits (for example `0o644` or `0o755`). The file type is
     /// supplied by the writer.
@@ -31,12 +27,16 @@ pub struct Entry {
 
 /// Build a complete `newc` archive for `entries`.
 ///
-/// Parent directories missing from `entries` are added with mode `0755`, in
-/// depth-first order, and the archive ends with the `TRAILER!!!` record. All
-/// headers, names, and file bodies are padded to four-byte boundaries.
+/// Only the listed regular files are written, followed by the `TRAILER!!!`
+/// record. Parent directories are deliberately not synthesized: the archive
+/// is unpacked over the distro's existing initramfs, and a directory entry
+/// for a path that is a symlink there (for example `/usr/sbin -> bin`) would
+/// make the kernel remove the symlink and create a real directory instead.
+/// Callers must therefore target paths whose parent directories already
+/// exist in the initrd. All headers, names, and file bodies are padded to
+/// four-byte boundaries.
 pub fn build(entries: &[Entry]) -> Vec<u8> {
-    let mut archive = Archive::new();
-    let mut dirs: Vec<String> = Vec::new();
+    let mut archive = Vec::new();
     let mut ino: u32 = 1;
 
     for entry in entries {
@@ -44,18 +44,18 @@ pub fn build(entries: &[Entry]) -> Vec<u8> {
         if path.is_empty() {
             continue;
         }
-        emit_parent_dirs(&mut archive, &path, &mut dirs, &mut ino);
-        emit_entry(
+        write_record(
             &mut archive,
             &path,
+            ino,
             S_IFREG | (entry.mode & 0o7777),
             &entry.data,
-            &mut ino,
         );
+        ino += 1;
     }
 
-    archive.write_record(TRAILER_NAME, 0, 0, 0, &[]);
-    archive.out
+    write_record(&mut archive, TRAILER_NAME, 0, 0, &[]);
+    archive
 }
 
 /// Append a `newc` archive to an existing initrd image.
@@ -95,68 +95,33 @@ fn normalize_path(path: &str) -> String {
     joined
 }
 
-fn emit_parent_dirs(archive: &mut Archive, path: &str, emitted: &mut Vec<String>, ino: &mut u32) {
-    let mut prefix = String::new();
-    let components: Vec<&str> = path.split('/').collect();
-    if components.len() < 2 {
-        return;
-    }
-    for component in &components[..components.len() - 1] {
-        if !prefix.is_empty() {
-            prefix.push('/');
-        }
-        prefix.push_str(component);
-        if emitted.iter().any(|seen| seen == &prefix) {
-            continue;
-        }
-        emitted.push(prefix.clone());
-        emit_entry(archive, &prefix, DIR_MODE, &[], ino);
-    }
-}
-
-fn emit_entry(archive: &mut Archive, name: &str, mode: u32, data: &[u8], ino: &mut u32) {
-    let nlink = if mode & S_IFMT == S_IFDIR { 2 } else { 1 };
-    archive.write_record(name, *ino, mode, nlink, data);
-    *ino += 1;
-}
-
-struct Archive {
-    out: Vec<u8>,
-}
-
-impl Archive {
-    fn new() -> Self {
-        Self { out: Vec::new() }
-    }
-
-    fn write_record(&mut self, name: &str, ino: u32, mode: u32, nlink: u32, data: &[u8]) {
-        let name_bytes = name.as_bytes();
-        let namesize = name_bytes.len() as u32 + 1;
-        let filesize = data.len() as u32;
-        let header = format!(
-            "070701{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}",
-            ino,
-            mode,
-            0u32, // uid
-            0u32, // gid
-            nlink,
-            0u32, // mtime
-            filesize,
-            0u32, // devmajor
-            0u32, // devminor
-            0u32, // rdevmajor
-            0u32, // rdevminor
-            namesize,
-            0u32, // check
-        );
-        debug_assert_eq!(header.len(), HEADER_LEN);
-        self.out.extend_from_slice(header.as_bytes());
-        self.out.extend_from_slice(name_bytes);
-        self.out.push(0);
-        pad_to_four(&mut self.out);
-        self.out.extend_from_slice(data);
-        pad_to_four(&mut self.out);
-    }
+fn write_record(out: &mut Vec<u8>, name: &str, ino: u32, mode: u32, data: &[u8]) {
+    let name_bytes = name.as_bytes();
+    let namesize = name_bytes.len() as u32 + 1;
+    let filesize = data.len() as u32;
+    let header = format!(
+        "070701{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}",
+        ino,
+        mode,
+        0u32, // uid
+        0u32, // gid
+        1u32, // nlink
+        0u32, // mtime
+        filesize,
+        0u32, // devmajor
+        0u32, // devminor
+        0u32, // rdevmajor
+        0u32, // rdevminor
+        namesize,
+        0u32, // check
+    );
+    debug_assert_eq!(header.len(), HEADER_LEN);
+    out.extend_from_slice(header.as_bytes());
+    out.extend_from_slice(name_bytes);
+    out.push(0);
+    pad_to_four(out);
+    out.extend_from_slice(data);
+    pad_to_four(out);
 }
 
 #[cfg(test)]
@@ -208,7 +173,7 @@ mod tests {
     }
 
     #[test]
-    fn writes_headers_directories_and_trailer() {
+    fn writes_regular_file_headers_and_trailer_without_directory_entries() {
         let archive = build(&[
             Entry {
                 path: "/conf/param.conf".into(),
@@ -228,55 +193,21 @@ mod tests {
         ]);
         assert_eq!(archive.len() % 4, 0);
         let entries = parse(&archive);
-        let by_name: Vec<(&str, u32, usize)> = entries
+        let by_name: Vec<(&str, u32, u32, usize)> = entries
             .iter()
-            .map(|e| (e.name.as_str(), e.mode, e.data.len()))
+            .map(|e| (e.name.as_str(), e.mode, e.nlink, e.data.len()))
             .collect();
         assert_eq!(
             by_name,
             vec![
-                ("conf", 0o040755, 0),
-                ("conf/param.conf", 0o100644, 28),
-                ("scripts", 0o040755, 0),
-                ("scripts/casper-premount", 0o040755, 0),
-                ("scripts/casper-premount/20iso_scan", 0o100755, 18),
-                ("etc", 0o040755, 0),
-                ("etc/udev", 0o040755, 0),
-                ("etc/udev/rules.d", 0o040755, 0),
-                ("etc/udev/rules.d/99-vader.rules", 0o100644, 5),
+                ("conf/param.conf", 0o100644, 1, 28),
+                ("scripts/casper-premount/20iso_scan", 0o100755, 1, 18),
+                ("etc/udev/rules.d/99-vader.rules", 0o100644, 1, 5),
             ]
         );
-        for entry in &entries {
-            let expected_nlink = if entry.mode & S_IFMT == S_IFDIR { 2 } else { 1 };
-            assert_eq!(entry.nlink, expected_nlink);
-        }
-        assert_eq!(entries[1].data, b"LIVEMEDIA=/dev/mapper/vader\n");
-        assert_eq!(entries[4].data, b"#!/bin/sh\necho hi\n");
-        assert_eq!(entries[8].data, b"RULE\n");
-    }
-
-    #[test]
-    fn does_not_duplicate_existing_parent_directories() {
-        let archive = build(&[
-            Entry {
-                path: "boot/grub/test.txt".into(),
-                mode: 0o600,
-                data: b"abc".to_vec(),
-            },
-            Entry {
-                path: "boot/other.txt".into(),
-                mode: 0o640,
-                data: vec![1, 2, 3, 4, 5],
-            },
-        ]);
-        let entries = parse(&archive);
-        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(
-            names,
-            vec!["boot", "boot/grub", "boot/grub/test.txt", "boot/other.txt"]
-        );
-        assert_eq!(entries[2].data, b"abc");
-        assert_eq!(entries[3].data, &[1, 2, 3, 4, 5]);
+        assert_eq!(entries[0].data, b"LIVEMEDIA=/dev/mapper/vader\n");
+        assert_eq!(entries[1].data, b"#!/bin/sh\necho hi\n");
+        assert_eq!(entries[2].data, b"RULE\n");
     }
 
     #[test]
@@ -294,7 +225,8 @@ mod tests {
             assert_eq!(&initrd[start..], &archive[..]);
             assert_eq!(start % 4, 0);
             let entries = parse(&initrd[start..]);
-            assert_eq!(entries[1].name, "conf/param.conf");
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].name, "conf/param.conf");
         }
     }
 
