@@ -304,6 +304,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "vader-ntfs"
+version = "0.1.0"
+
+[[package]]
 name = "vader-ui"
 version = "0.1.0"
 dependencies = [
