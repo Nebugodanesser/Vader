@@ -156,24 +156,15 @@ impl Picker {
         );
 
         let small_m = text.measure("Ag", m.small_px);
-        let count_text = match self.entries.len() {
-            0 => String::from("No images"),
-            1 => String::from("1 ISO image"),
-            n => format!("{n} ISO images"),
-        };
-        let count_w = text.width(&count_text, m.small_px);
-        let title_gap = m.scaled(16.0).max(8);
-        let title_avail = (content.width - count_w - title_gap).max(1);
-        let mut title_px = m.title_px;
-        while title_px > 18 && text.width(TITLE_TEXT, title_px) > title_avail {
-            title_px -= 1;
-        }
+        // The brand line shares its font size and baseline with the image
+        // counter on the same row.
+        let title_px = m.small_px;
         let title_m = text.measure(TITLE_TEXT, title_px);
         let title_line_h = title_m.line_height.max(title_px as i32);
         let header_h = title_line_h;
         let header = Rect::new(content.x, content.y, content.width, header_h);
         let title_baseline = content.y + title_m.ascent;
-        let count_baseline = content.y + (title_line_h + small_m.ascent + small_m.descent) / 2;
+        let count_baseline = title_baseline;
 
         let boot_m = text.measure("Boot", m.body_px);
         let button_h = (boot_m.line_height + m.scaled(22.0)).max(m.scaled(46.0));

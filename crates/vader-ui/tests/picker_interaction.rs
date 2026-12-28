@@ -291,6 +291,7 @@ fn renders_all_supported_resolutions() {
         // collides with the image counter.
         assert_eq!(layout.row_width, layout.list.width);
         assert_eq!(layout.row_rect(0).right(), layout.content.right());
+        assert_eq!(layout.title_px, layout.metrics.small_px);
         let title_w = text.width("Vader · ISO boot manager", layout.title_px);
         let count_w = text.width("12 ISO images", layout.metrics.small_px);
         assert!(title_w + count_w <= layout.content.width);
