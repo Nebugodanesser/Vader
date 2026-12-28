@@ -109,6 +109,36 @@ impl TextEngine {
         self.measure(text, px).width
     }
 
+    /// Vertical ink bounds of `text` relative to the baseline. `top` is the
+    /// distance from the baseline to the top of the ink and `bottom` is the
+    /// baseline-to-bottom distance, both positive upwards (capitals usually
+    /// have `bottom` near zero). Returns `(0, 0)` for whitespace.
+    pub fn visual_vertical_bounds(&mut self, text: &str, px: u32) -> (i32, i32) {
+        let mut top = i32::MIN;
+        let mut bottom = i32::MAX;
+        let mut found = false;
+        for ch in text.chars() {
+            let glyph = self.glyph(ch, px);
+            if glyph.width == 0 || glyph.height == 0 {
+                continue;
+            }
+            let glyph_bottom = glyph.ymin;
+            let glyph_top = glyph.ymin + glyph.height as i32;
+            if glyph_top > top {
+                top = glyph_top;
+            }
+            if glyph_bottom < bottom {
+                bottom = glyph_bottom;
+            }
+            found = true;
+        }
+        if found {
+            (top, bottom)
+        } else {
+            (0, 0)
+        }
+    }
+
     /// Return the cached rasterized glyph, rasterizing it on first use.
     pub fn glyph(&mut self, ch: char, px: u32) -> &CachedGlyph {
         let key = (px, ch);
@@ -163,6 +193,16 @@ mod tests {
         assert!(m.width > 100);
         let cyr = engine.measure("Установка", 22);
         assert!(cyr.width > 40);
+    }
+
+    #[test]
+    fn visual_bounds_cover_capital_ink() {
+        let mut engine = TextEngine::new(JETBRAINS_MONO).unwrap();
+        let (top, bottom) = engine.visual_vertical_bounds("LINUX", 14);
+        assert!(top >= 8 && top <= 14, "top was {top}");
+        assert!(bottom >= -2 && bottom <= 2, "bottom was {bottom}");
+        assert!(top - bottom >= 8, "ink height was {}", top - bottom);
+        assert!(engine.visual_vertical_bounds("  ", 14) == (0, 0));
     }
 
     #[test]
