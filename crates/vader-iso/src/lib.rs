@@ -114,6 +114,7 @@ pub struct IsoImage<R: ReadAt> {
     rock_ridge: bool,
     joliet: bool,
     encoding: NameEncoding,
+    udf: bool,
 }
 
 fn le16(data: &[u8], off: usize) -> u16 {
@@ -194,6 +195,24 @@ fn is_joliet_descriptor(descriptor: &[u8]) -> bool {
     escape.starts_with(b"%/@") || escape.starts_with(b"%/C") || escape.starts_with(b"%/E")
 }
 
+/// Scan the volume recognition sequence after the ISO 9660 descriptors for a
+/// UDF announcement (`BEA01` / `NSR02` / `NSR03`).
+fn detect_udf<R: ReadAt>(reader: &mut R) -> bool {
+    let mut block = [0u8; LOGICAL_BLOCK_SIZE as usize];
+    for sector in 16..(16 + MAX_DESCRIPTORS as u64) {
+        if reader
+            .read_at(sector * LOGICAL_BLOCK_SIZE, &mut block)
+            .is_err()
+        {
+            return false;
+        }
+        if matches!(&block[1..6], b"BEA01" | b"NSR02" | b"NSR03") {
+            return true;
+        }
+    }
+    false
+}
+
 fn detect_rock_ridge<R: ReadAt>(reader: &mut R, root_extent: u32) -> Result<bool, Error> {
     let mut block = [0u8; LOGICAL_BLOCK_SIZE as usize];
     reader.read_at(root_extent as u64 * LOGICAL_BLOCK_SIZE, &mut block)?;
@@ -263,6 +282,8 @@ impl<R: ReadAt> IsoImage<R> {
         if pvd_root.is_none() && !found_terminator {
             return Err(Error::Corrupt("missing primary volume descriptor"));
         }
+        let udf = detect_udf(&mut reader);
+
         let (pvd_extent, pvd_size) =
             pvd_root.ok_or(Error::Corrupt("missing primary volume descriptor"))?;
         let rock_ridge = detect_rock_ridge(&mut reader, pvd_extent)?;
@@ -294,7 +315,16 @@ impl<R: ReadAt> IsoImage<R> {
             rock_ridge,
             joliet,
             encoding,
+            udf,
         })
+    }
+
+    /// True when the volume recognition sequence announces a UDF volume.
+    ///
+    /// Windows install media carry only a minimal ISO 9660 descriptor and
+    /// store their files in the UDF filesystem.
+    pub fn has_udf(&self) -> bool {
+        self.udf
     }
 
     /// Volume identifier from the primary volume descriptor.

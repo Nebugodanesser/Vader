@@ -22,6 +22,7 @@ use vader_ui_uefi::{GopRenderer, InputDevices};
 
 mod loader;
 mod volume;
+mod win;
 
 const JETBRAINS_MONO: &[u8] = include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf");
 

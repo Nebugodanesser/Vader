@@ -90,6 +90,30 @@ the NTFS partition; other images are verified as far as practical.
 Demo: QEMU starts Windows Setup from a Windows 10/11 ISO file without
 extracting it on the USB drive.
 
+M5 progress:
+
+- [x] Detect UDF Windows media in `vader-iso`.
+- [x] Virtual read-only CD-ROM (`BlockIO` + `DiskIO`) backed by the ISO file on
+  the NTFS partition, with optional byte-range patches.
+- [x] Synthetic SATA optical device path with firmware-created El Torito and
+  volume child handles (matches real CD layout; fixes Win8.1 `EFI_NO_MAPPING`).
+- [x] Load the El Torito `BOOTX64.EFI` through `LoadImage`/`StartImage`.
+- [x] Pure-Rust WinPE helper, `Autounattend.xml` and ESP `winpe.cfg` staging in
+  USB preparation scripts.
+- [x] Attach the QEMU test USB image as removable storage so Windows Setup
+  reads `Autounattend.xml`.
+- [x] QEMU verified: Windows 10 setup language screen, WinPE helper mounts the
+  ISO, edition selection sees `install.wim`.
+- [x] QEMU verified: Windows 11 setup product-key screen with WinPE helper
+  mount.
+- [x] QEMU verified: Windows 8.1 boots to Setup disk selection. Full Win8.1
+  installation is not possible from a standard removable USB stick because
+  Windows 8.1 exposes only the first partition; multi-partition removable
+  storage requires Windows 10 1703 or newer (winpe helper sees only the ESP).
+- [ ] Real USB hardware verification (tracked in M6).
+- [ ] Windows 11 on real hardware may require TPM 2.0 and Secure Boot; no
+  firmware-check bypass is implemented.
+
 ### M6 - v0.1.0 release
 
 - Polished README (English), screenshot in README, USB/QEMU instructions,

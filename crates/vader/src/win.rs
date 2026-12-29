@@ -1,0 +1,502 @@
+//! Windows ISO boot: expose the ISO file as a virtual read-only CD-ROM.
+//!
+//! Windows' `bootx64.efi` runs as a UEFI application. Vader installs a
+//! `BlockIo` + `DiskIo` protocol backed by the ISO file's bytes on the NTFS
+//! partition, describes it as an optical drive behind a synthetic SATA device
+//! path, and lets the firmware's own partition and UDF drivers create the
+//! El Torito and volume child handles. Vader then loads and starts the El
+//! Torito `BOOTX64.EFI` from that mounted virtual CD, just like a firmware
+//! boot manager would.
+
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::UnsafeCell;
+use core::ffi::c_void;
+use core::mem::offset_of;
+use core::ptr::addr_of_mut;
+
+use uefi::boot::{self, LoadImageSource, OpenProtocolAttributes, OpenProtocolParams};
+use uefi::fs::{FileSystem, PathBuf};
+use uefi::proto::device_path::DevicePath;
+use uefi::proto::media::fs::SimpleFileSystem;
+use uefi::proto::BootPolicy;
+use uefi::{CString16, Handle, Status};
+use uefi_raw::protocol::block::{BlockIoMedia, BlockIoProtocol};
+use uefi_raw::protocol::device_path::DevicePathProtocol;
+use uefi_raw::protocol::disk::DiskIoProtocol;
+use uefi_raw::Boolean;
+use vader_iso::ReadAt;
+
+use crate::volume::IsoSource;
+
+/// Logical block size of the virtual CD-ROM.
+const BLOCK_SIZE: u64 = 2048;
+/// First byte of a `Media(CdRom)` device path node.
+const CDROM_NODE_TYPE: u8 = 0x04;
+/// Subtype of a `Media(CdRom)` device path node.
+const CDROM_NODE_SUBTYPE: u8 = 0x02;
+/// Hardware device path prefix of the virtual drive.
+///
+/// The drive looks like a SATA optical drive behind a PCI bridge. The prefix
+/// must not include a `Media(CdRom)` node: the firmware's partition driver
+/// appends those itself when it discovers the El Torito and volume children,
+/// exactly as it does for a real CD-ROM. Windows Boot Manager expects that
+/// layout and returns `EFI_NO_MAPPING` when given a nested CD-ROM node.
+const DEVICE_PATH_PREFIX: [u8; 28] = [
+    // ACPI(PNP0A03, 0)
+    0x02, 0x01, 0x0c, 0x00, 0xd0, 0x41, 0x03, 0x0a, 0x00, 0x00, 0x00, 0x00,
+    // Pci(0x1f, 0x2)
+    0x01, 0x01, 0x06, 0x00, 0x02, 0x1f, // Sata(5, 0xffff, 0)
+    0x03, 0x12, 0x0a, 0x00, 0x05, 0x00, 0xff, 0xff, 0x00, 0x00,
+];
+/// Device path of the Windows UEFI boot loader on the ISO.
+const WINDOWS_BOOT_LOADER: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
+/// Configuration file on the ESP read by the WinPE helper.
+const WINPE_CONFIG_PATH: &str = "\\EFI\\VADER\\winpe.cfg";
+
+/// Write one byte to QEMU's debug console (port 0xe9) for early diagnostics.
+pub fn debug_byte(byte: u8) {
+    // SAFETY: port I/O is available to UEFI applications on x86_64.
+    unsafe {
+        core::arch::asm!("out dx, al", in("dx") 0xe9u16, in("al") byte, options(nomem, nostack));
+    }
+}
+
+/// Write a debug line to QEMU's debug console.
+pub fn debug_line(line: &str) {
+    for byte in line.bytes() {
+        debug_byte(byte);
+    }
+    debug_byte(b'\n');
+}
+
+/// A byte range replaced by custom data while serving the ISO image.
+#[derive(Clone)]
+pub struct OverlayPatch {
+    /// Byte offset from the start of the ISO file.
+    pub offset: u64,
+    /// Replacement bytes for this range.
+    pub data: Vec<u8>,
+}
+
+/// Mutable state behind the block protocols.
+struct CdState {
+    source: IsoSource,
+    /// Logical ISO size in bytes.
+    size: u64,
+    /// Optional replacements for bytes of the ISO (used for patched WIMs).
+    patches: Vec<OverlayPatch>,
+}
+
+impl CdState {
+    fn read(&mut self, offset: u64, buf: &mut [u8]) -> Result<(), ()> {
+        if buf.is_empty() {
+            return Ok(());
+        }
+        let size = self.size;
+        let total_end = offset.checked_add(buf.len() as u64).ok_or(())?;
+        if offset >= size {
+            buf.fill(0);
+            return Ok(());
+        }
+        let available = (size - offset).min(buf.len() as u64) as usize;
+        self.source
+            .read_at(offset, &mut buf[..available])
+            .map_err(|_| ())?;
+        if available < buf.len() {
+            buf[available..].fill(0);
+        }
+        for patch in &self.patches {
+            let patch_start = patch.offset;
+            let patch_end = patch.offset + patch.data.len() as u64;
+            let from = patch_start.max(offset);
+            let to = patch_end.min(total_end);
+            if from >= to {
+                continue;
+            }
+            let src_start = (from - patch_start) as usize;
+            let dst_start = (from - offset) as usize;
+            let len = (to - from) as usize;
+            buf[dst_start..dst_start + len]
+                .copy_from_slice(&patch.data[src_start..src_start + len]);
+        }
+        Ok(())
+    }
+}
+
+/// Layout of the leaked virtual CD object. `block_io` must stay first so the
+/// `BlockIoProtocol` pointer doubles as the object pointer.
+#[repr(C)]
+struct VirtualCd {
+    block_io: BlockIoProtocol,
+    disk_io: DiskIoProtocol,
+    media: BlockIoMedia,
+    device_path: [u8; DEVICE_PATH_PREFIX.len() + 4],
+    state: UnsafeCell<CdState>,
+}
+
+/// Services of one virtual CD-ROM handle.
+struct VirtualCdHandle {
+    context: *mut VirtualCd,
+    handle: Handle,
+}
+
+unsafe extern "efiapi" fn block_reset(
+    _this: *mut BlockIoProtocol,
+    _extended_verification: Boolean,
+) -> Status {
+    Status::SUCCESS
+}
+
+unsafe extern "efiapi" fn block_read(
+    this: *const BlockIoProtocol,
+    media_id: u32,
+    lba: u64,
+    buffer_size: usize,
+    buffer: *mut c_void,
+) -> Status {
+    if this.is_null() || buffer.is_null() {
+        return Status::INVALID_PARAMETER;
+    }
+    // SAFETY: `this` is a live VirtualCd block protocol.
+    let cd = unsafe { &*(this as *const VirtualCd) };
+    if media_id != cd.media.media_id {
+        return Status::MEDIA_CHANGED;
+    }
+    if buffer_size == 0 || buffer_size as u64 % BLOCK_SIZE != 0 {
+        return Status::INVALID_PARAMETER;
+    }
+    let blocks = buffer_size as u64 / BLOCK_SIZE;
+    let end = match lba.checked_add(blocks) {
+        Some(end) => end,
+        None => return Status::INVALID_PARAMETER,
+    };
+    if end > cd.media.last_block + 1 {
+        return Status::INVALID_PARAMETER;
+    }
+    let offset = lba * BLOCK_SIZE;
+    // SAFETY: the firmware supplies a valid buffer of `buffer_size` bytes.
+    let target = unsafe { core::slice::from_raw_parts_mut(buffer.cast::<u8>(), buffer_size) };
+    // SAFETY: `this` points into a leaked VirtualCd; calls are serialized.
+    let vc = this as *mut VirtualCd;
+    let state = unsafe { &mut *(*vc).state.get() };
+    match state.read(offset, target) {
+        Ok(()) => Status::SUCCESS,
+        Err(()) => Status::DEVICE_ERROR,
+    }
+}
+
+unsafe extern "efiapi" fn block_write(
+    _this: *mut BlockIoProtocol,
+    _media_id: u32,
+    _lba: u64,
+    _buffer_size: usize,
+    _buffer: *const c_void,
+) -> Status {
+    Status::WRITE_PROTECTED
+}
+
+unsafe extern "efiapi" fn block_flush(_this: *mut BlockIoProtocol) -> Status {
+    Status::SUCCESS
+}
+
+unsafe extern "efiapi" fn disk_read(
+    this: *const DiskIoProtocol,
+    media_id: u32,
+    offset: u64,
+    buffer_size: usize,
+    buffer: *mut c_void,
+) -> Status {
+    if this.is_null() || buffer.is_null() {
+        return Status::INVALID_PARAMETER;
+    }
+    // SAFETY: `this` points at the `disk_io` field of a leaked VirtualCd.
+    let cd =
+        unsafe { &*((this as *const u8).sub(offset_of!(VirtualCd, disk_io)) as *const VirtualCd) };
+    if media_id != cd.media.media_id {
+        return Status::MEDIA_CHANGED;
+    }
+    let end = match offset.checked_add(buffer_size as u64) {
+        Some(end) => end,
+        None => return Status::INVALID_PARAMETER,
+    };
+    if end > (cd.media.last_block + 1) * BLOCK_SIZE {
+        return Status::INVALID_PARAMETER;
+    }
+    // SAFETY: the firmware supplies a valid buffer of `buffer_size` bytes.
+    let target = unsafe { core::slice::from_raw_parts_mut(buffer.cast::<u8>(), buffer_size) };
+    // SAFETY: `this` points into a leaked VirtualCd; calls are serialized.
+    let vc = (this as *const u8).sub(offset_of!(VirtualCd, disk_io)) as *mut VirtualCd;
+    let state = unsafe { &mut *(*vc).state.get() };
+    match state.read(offset, target) {
+        Ok(()) => Status::SUCCESS,
+        Err(()) => Status::DEVICE_ERROR,
+    }
+}
+
+unsafe extern "efiapi" fn disk_write(
+    _this: *mut DiskIoProtocol,
+    _media_id: u32,
+    _offset: u64,
+    _buffer_size: usize,
+    _buffer: *const c_void,
+) -> Status {
+    Status::WRITE_PROTECTED
+}
+
+impl VirtualCd {
+    fn device_path() -> [u8; DEVICE_PATH_PREFIX.len() + 4] {
+        let mut path = [0u8; DEVICE_PATH_PREFIX.len() + 4];
+        path[..DEVICE_PATH_PREFIX.len()].copy_from_slice(&DEVICE_PATH_PREFIX);
+        let end = DEVICE_PATH_PREFIX.len();
+        path[end..end + 4].copy_from_slice(&[0x7f, 0xff, 0x04, 0x00]);
+        path
+    }
+}
+
+/// Install a virtual CD-ROM backed by `source` and connect firmware drivers.
+///
+/// `patches` optionally replace byte ranges of the ISO (for a patched
+/// `boot.wim`). The returned object owns the leaked protocol state for the
+/// rest of the firmware session.
+fn install_virtual_cd(
+    source: IsoSource,
+    patches: Vec<OverlayPatch>,
+) -> Result<VirtualCdHandle, String> {
+    let size = source.size();
+    if size < BLOCK_SIZE {
+        return Err(String::from("The ISO image is too small"));
+    }
+    let blocks = (size + BLOCK_SIZE - 1) / BLOCK_SIZE;
+    let last_block = blocks - 1;
+    let state = CdState {
+        source,
+        size,
+        patches,
+    };
+    let cd = Box::new(VirtualCd {
+        block_io: BlockIoProtocol {
+            revision: BlockIoProtocol::REVISION,
+            media: core::ptr::null_mut(),
+            reset: block_reset,
+            read_blocks: block_read,
+            write_blocks: block_write,
+            flush_blocks: block_flush,
+        },
+        disk_io: DiskIoProtocol {
+            revision: DiskIoProtocol::REVISION,
+            read_disk: disk_read,
+            write_disk: disk_write,
+        },
+        media: BlockIoMedia {
+            media_id: 0x5644_0001,
+            removable_media: Boolean::TRUE,
+            media_present: Boolean::TRUE,
+            logical_partition: Boolean::FALSE,
+            read_only: Boolean::TRUE,
+            write_caching: Boolean::FALSE,
+            block_size: BLOCK_SIZE as u32,
+            io_align: 0,
+            last_block,
+            lowest_aligned_lba: 0,
+            logical_blocks_per_physical_block: 1,
+            optimal_transfer_length_granularity: 0,
+        },
+        device_path: VirtualCd::device_path(),
+        state: UnsafeCell::new(state),
+    });
+    let context = Box::into_raw(cd);
+    // SAFETY: the boxed object stays alive forever; point the media field at
+    // the media struct embedded at a stable address.
+    unsafe {
+        (*context).block_io.media = core::ptr::addr_of_mut!((*context).media);
+    }
+
+    let dp_ptr = unsafe { addr_of_mut!((*context).device_path).cast::<c_void>() };
+    // SAFETY: the device path lives in the leaked object.
+    let handle =
+        unsafe { boot::install_protocol_interface(None, &DevicePathProtocol::GUID, dp_ptr) }
+            .map_err(|err| format!("Cannot create the virtual CD handle: {err:?}"))?;
+
+    let block_ptr = unsafe { addr_of_mut!((*context).block_io).cast::<c_void>() };
+    // SAFETY: the BlockIO protocol lives in the leaked object.
+    if let Err(err) =
+        unsafe { boot::install_protocol_interface(Some(handle), &BlockIoProtocol::GUID, block_ptr) }
+    {
+        return Err(format!(
+            "Cannot install the virtual BlockIO protocol: {err:?}"
+        ));
+    }
+
+    let disk_ptr = unsafe { addr_of_mut!((*context).disk_io).cast::<c_void>() };
+    // SAFETY: the DiskIO protocol lives in the leaked object.
+    if let Err(err) =
+        unsafe { boot::install_protocol_interface(Some(handle), &DiskIoProtocol::GUID, disk_ptr) }
+    {
+        return Err(format!(
+            "Cannot install the virtual DiskIO protocol: {err:?}"
+        ));
+    }
+
+    if let Err(err) = boot::connect_controller(handle, &[], None, true) {
+        debug_line(&format!("vader: ConnectController: {err:?}"));
+    }
+    Ok(VirtualCdHandle { context, handle })
+}
+
+/// Device path bytes of `handle`, if it exposes a device path protocol.
+fn device_path_bytes(handle: Handle) -> Option<Vec<u8>> {
+    // SAFETY: opening the read-only device path protocol in shared mode.
+    let dp = unsafe {
+        boot::open_protocol::<DevicePath>(
+            OpenProtocolParams {
+                handle,
+                agent: boot::image_handle(),
+                controller: None,
+            },
+            OpenProtocolAttributes::GetProtocol,
+        )
+    }
+    .ok()?;
+    Some(dp.as_bytes().to_vec())
+}
+
+/// Return the boot loader path that exists on the filesystem `handle`.
+///
+/// FAT images are case-insensitive, but the firmware's UDF driver is not, so
+/// the lowercase Windows Boot Manager path is checked as a fallback.
+fn boot_loader_path(handle: Handle) -> Option<&'static str> {
+    let proto = boot::open_protocol_exclusive::<SimpleFileSystem>(handle).ok()?;
+    let mut fs = FileSystem::new(proto);
+    for candidate in [WINDOWS_BOOT_LOADER, "\\efi\\boot\\bootx64.efi"] {
+        let Ok(path) = CString16::try_from(candidate) else {
+            continue;
+        };
+        let path = PathBuf::from(path);
+        if let Ok(true) = fs.try_exists(&path) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Locate the El Torito filesystem created by the firmware for our virtual CD.
+///
+/// Returns the filesystem's device path bytes and the loader path within it.
+/// The El Torito child (`CDROM(0, ...)`) is preferred; the outer volume is a
+/// fallback for ISOs without an El Torito boot image.
+fn find_boot_filesystem(cd: &VirtualCdHandle) -> Result<(Vec<u8>, &'static str), String> {
+    // SAFETY: the context is a leaked VirtualCd.
+    let parent_node = unsafe { (*(cd.context as *const VirtualCd)).device_path };
+    const PREFIX_LEN: usize = DEVICE_PATH_PREFIX.len();
+    let prefix = &parent_node[..PREFIX_LEN];
+    let handles = boot::find_handles::<SimpleFileSystem>()
+        .map_err(|err| format!("Cannot enumerate filesystems: {err:?}"))?;
+    let mut fallback: Option<(Vec<u8>, &'static str)> = None;
+    for handle in handles {
+        if handle == cd.handle {
+            continue;
+        }
+        let Some(path) = device_path_bytes(handle) else {
+            continue;
+        };
+        if path.len() < PREFIX_LEN || &path[..PREFIX_LEN] != prefix {
+            continue;
+        }
+        // The El Torito child handle has a CdRom node right after the prefix.
+        let eltorito_child = path.len() >= PREFIX_LEN + 4
+            && path[PREFIX_LEN] == CDROM_NODE_TYPE
+            && path[PREFIX_LEN + 1] == CDROM_NODE_SUBTYPE;
+        let Some(loader) = boot_loader_path(handle) else {
+            continue;
+        };
+        if eltorito_child {
+            return Ok((path, loader));
+        }
+        if fallback.is_none() {
+            fallback = Some((path, loader));
+        }
+    }
+    fallback.ok_or_else(|| String::from("The virtual CD filesystem did not appear"))
+}
+
+/// Append a `FilePath` node and the end node to a device path.
+fn build_file_path(device_path: &[u8], file: &str) -> Result<Vec<u8>, String> {
+    if device_path.len() < 4 {
+        return Err(String::from("The virtual CD device path is empty"));
+    }
+    // Drop the trailing End Entire node and append a FilePath node + End.
+    let mut path = Vec::with_capacity(device_path.len() + 64);
+    path.extend_from_slice(&device_path[..device_path.len() - 4]);
+    let units: Vec<u16> = file.encode_utf16().collect();
+    let node_len = 4 + (units.len() + 1) * 2;
+    let node_len = u16::try_from(node_len).map_err(|_| String::from("File path too long"))?;
+    path.push(0x04); // Media device path
+    path.push(0x04); // File path media subtype
+    path.extend_from_slice(&node_len.to_le_bytes());
+    for unit in units {
+        path.extend_from_slice(&unit.to_le_bytes());
+    }
+    path.extend_from_slice(&[0, 0]); // NUL terminator
+    path.extend_from_slice(&[0x7f, 0xff, 0x04, 0x00]); // End Entire
+    Ok(path)
+}
+
+/// Store the selected ISO file name on the ESP for the WinPE helper.
+fn write_winpe_config(iso_name: &str) -> Result<(), String> {
+    let path = CString16::try_from(WINPE_CONFIG_PATH)
+        .map_err(|_| String::from("Invalid WinPE configuration path"))?;
+    let path = PathBuf::from(path);
+    let handles = boot::find_handles::<SimpleFileSystem>()
+        .map_err(|err| format!("Cannot enumerate filesystems: {err:?}"))?;
+    for handle in handles {
+        let Ok(proto) = boot::open_protocol_exclusive::<SimpleFileSystem>(handle) else {
+            continue;
+        };
+        let mut fs = FileSystem::new(proto);
+        if !fs.try_exists(&path).unwrap_or(false) {
+            continue;
+        }
+        let content = format!("{iso_name}\n");
+        fs.write(&path, content.as_bytes())
+            .map_err(|err| format!("Cannot write {WINPE_CONFIG_PATH} on the ESP: {err:?}"))?;
+        return Ok(());
+    }
+    Err(format!("{WINPE_CONFIG_PATH} is missing from the ESP"))
+}
+
+/// Boot a Windows ISO from a virtual read-only CD-ROM.
+///
+/// On success this never returns normally: Windows `bootmgr`/WinPE takes over.
+pub fn boot_windows(
+    source: IsoSource,
+    iso_name: &str,
+    patches: Vec<OverlayPatch>,
+) -> Result<(), String> {
+    write_winpe_config(iso_name)?;
+    let cd = install_virtual_cd(source, patches)?;
+    let (fs_path, loader) = find_boot_filesystem(&cd)?;
+    let full_path = build_file_path(&fs_path, loader)?;
+    let device_path: &DevicePath = full_path
+        .as_slice()
+        .try_into()
+        .map_err(|_| String::from("Invalid Windows boot device path"))?;
+
+    let image = boot::load_image(
+        boot::image_handle(),
+        LoadImageSource::FromDevicePath {
+            device_path,
+            boot_policy: BootPolicy::ExactMatch,
+        },
+    )
+    .map_err(|err| format!("Firmware rejected the Windows boot loader: {err:?}"))?;
+    match boot::start_image(image) {
+        Ok(()) => Err(String::from("Windows boot loader returned without booting")),
+        Err(err) => {
+            let _ = boot::unload_image(image);
+            Err(format!("Windows boot loader failed to start: {err:?}"))
+        }
+    }
+}

@@ -8,6 +8,7 @@ target="x86_64-unknown-uefi"
 
 cd "$root"
 cargo build --release --target "$target" -p vader
-mkdir -p "$esp/EFI/BOOT"
+mkdir -p "$esp/EFI/BOOT" "$esp/EFI/VADER"
 cp "target/$target/release/vader.efi" "$esp/EFI/BOOT/BOOTX64.EFI"
+cp "$root/assets/winpe/winpe.cfg" "$esp/EFI/VADER/winpe.cfg"
 echo "staged $esp/EFI/BOOT/BOOTX64.EFI"

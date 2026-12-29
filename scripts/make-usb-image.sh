@@ -44,6 +44,8 @@ mkdir -p "$(dirname "$image")"
 rm -f "$image"
 truncate -s "$size" "$image"
 
+"$root/scripts/build-winpe.sh"
+
 esp_mib=64
 $SUDO parted -s "$image" mklabel gpt \
   mkpart VADERESP fat32 1MiB "$((esp_mib + 1))MiB" \
@@ -70,10 +72,14 @@ $SUDO mkntfs -F -Q -L VADER -c 4096 "$data_dev" >/dev/null
 
 $SUDO mount -t vfat "$esp_dev" "$mnt_esp"
 $SUDO cp -r --no-preserve=ownership,mode "$esp_dir/." "$mnt_esp/"
+$SUDO mkdir -p "$mnt_esp/EFI/VADER"
+$SUDO cp "$root/assets/winpe/winpe.cfg" "$mnt_esp/EFI/VADER/winpe.cfg"
 $SUDO sync
 $SUDO umount "$mnt_esp"
 
 $SUDO mount -t ntfs-3g "$data_dev" "$mnt_data"
+$SUDO cp "$root/assets/winpe/Autounattend.xml" "$mnt_data/Autounattend.xml"
+$SUDO cp "$root/target/winpe/vader-winpe.exe" "$mnt_data/vader-winpe.exe"
 for iso in "${isos[@]}"; do
   [ -f "$iso" ] || { echo "error: ISO not found: $iso" >&2; exit 1; }
   name="$(basename "$iso")"

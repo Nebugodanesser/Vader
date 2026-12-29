@@ -1,0 +1,11 @@
+[package]
+name = "vader-winpe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Vader WinPE helper that mounts the selected Windows ISO as a virtual disk"
+
+[[bin]]
+name = "vader-winpe"
+path = "src/main.rs"

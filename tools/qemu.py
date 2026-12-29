@@ -159,7 +159,7 @@ def cmd_start(args) -> int:
         if not boot_drive.exists():
             print(f"missing USB image {boot_drive}", file=sys.stderr)
             return 1
-        boot_arg = f"format=raw,file={boot_drive}"
+        boot_arg = f"if=none,id=vaderusb,format=raw,file={boot_drive}"
     else:
         esp = Path(args.esp).resolve()
         if not (esp / "EFI" / "BOOT" / "BOOTX64.EFI").exists():
@@ -214,6 +214,13 @@ def cmd_start(args) -> int:
     qemu += [
         "-device",
         "qemu-xhci",
+    ]
+    if args.usb_image:
+        # Attach the USB image as removable mass storage, matching a real
+        # flash drive. Windows Setup only loads Autounattend.xml from
+        # removable media.
+        qemu += ["-device", "usb-storage,drive=vaderusb,removable=on"]
+    qemu += [
         "-device",
         "usb-kbd,id=vader-kbd",
     ]

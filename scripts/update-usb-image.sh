@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Refresh Vader's UEFI binary inside existing raw USB images.
+# Refresh Vader's UEFI binary and WinPE assets inside existing raw USB images.
 #
-# Copies esp/EFI/BOOT/BOOTX64.EFI into the VADERESP partition of each image so
-# QEMU runs (and real USB sticks) pick up the latest build.
+# Updates esp/EFI/BOOT/BOOTX64.EFI and EFI/VADER/winpe.cfg on the VADERESP
+# partition, and installs Autounattend.xml + vader-winpe.exe on the VADER NTFS
+# partition so existing QEMU runs pick up the latest build.
 #
 # Usage: scripts/update-usb-image.sh IMAGE [IMAGE...]
 #        scripts/update-usb-image.sh            # defaults to target/usb-*.img
@@ -10,11 +11,14 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 efi="$root/esp/EFI/BOOT/BOOTX64.EFI"
+winpe_cfg="$root/esp/EFI/VADER/winpe.cfg"
 
 if [ ! -f "$efi" ]; then
   echo "missing $efi; run scripts/build-uefi.sh first" >&2
   exit 1
 fi
+
+"$root/scripts/build-winpe.sh"
 
 if [ "$#" -eq 0 ]; then
   shopt -s nullglob
@@ -43,11 +47,20 @@ for image in "${images[@]}"; do
     rmdir "$mnt" 2>/dev/null || true
   }
   trap cleanup EXIT
+
   $SUDO mount -t vfat "${loop}p1" "$mnt"
-  $SUDO mkdir -p "$mnt/EFI/BOOT"
+  $SUDO mkdir -p "$mnt/EFI/BOOT" "$mnt/EFI/VADER"
   $SUDO cp "$efi" "$mnt/EFI/BOOT/BOOTX64.EFI"
+  $SUDO cp "$winpe_cfg" "$mnt/EFI/VADER/winpe.cfg"
   $SUDO sync
   $SUDO umount "$mnt"
+
+  $SUDO mount -t ntfs-3g "${loop}p2" "$mnt"
+  $SUDO cp "$root/assets/winpe/Autounattend.xml" "$mnt/Autounattend.xml"
+  $SUDO cp "$root/target/winpe/vader-winpe.exe" "$mnt/vader-winpe.exe"
+  $SUDO sync
+  $SUDO umount "$mnt"
+
   $SUDO losetup -d "$loop"
   rmdir "$mnt"
   trap - EXIT

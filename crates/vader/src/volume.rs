@@ -10,7 +10,8 @@ use alloc::vec::Vec;
 use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
 use uefi::proto::media::block::BlockIO;
 use uefi::Handle;
-use vader_ntfs::{is_iso_file_name, is_ntfs_boot_sector, BlockDevice, Ntfs};
+use vader_iso::{Error as IsoError, ReadAt};
+use vader_ntfs::{is_iso_file_name, is_ntfs_boot_sector, BlockDevice, Ntfs, NtfsFile};
 
 const READ_CHUNK: usize = 128 * 1024;
 
@@ -26,6 +27,47 @@ pub struct FoundIso {
     pub name: alloc::string::String,
     /// Logical file size in bytes.
     pub size: u64,
+}
+
+/// An ISO image file on an NTFS volume, adapted for random-access reads.
+pub struct IsoSource {
+    ntfs: Ntfs<UefiBlockDevice>,
+    file: NtfsFile,
+    size: u64,
+}
+
+impl IsoSource {
+    /// Wrap an opened NTFS file as an ISO byte source.
+    pub fn new(ntfs: Ntfs<UefiBlockDevice>, file: NtfsFile) -> Self {
+        let size = file.size();
+        Self { ntfs, file, size }
+    }
+
+    /// Logical size of the ISO file in bytes.
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+}
+
+impl ReadAt for IsoSource {
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<(), IsoError> {
+        if offset >= self.size {
+            buf.fill(0);
+            return Ok(());
+        }
+        let available = (self.size - offset).min(buf.len() as u64) as usize;
+        let read = self
+            .ntfs
+            .read_file_at(&self.file, offset, &mut buf[..available])
+            .map_err(|_| IsoError::Io)?;
+        if read < available {
+            return Err(IsoError::Io);
+        }
+        if available < buf.len() {
+            buf[available..].fill(0);
+        }
+        Ok(())
+    }
 }
 
 /// A raw block device backed by UEFI `BlockIO`.

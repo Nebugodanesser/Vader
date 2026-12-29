@@ -297,6 +297,7 @@ name = "vader"
 version = "0.1.0"
 dependencies = [
  "uefi",
+ "uefi-raw",
  "vader-boot",
  "vader-iso",
  "vader-ntfs",
@@ -362,6 +363,10 @@ dependencies = [
  "vader-ui",
  "vader-ui-core",
 ]
+
+[[package]]
+name = "vader-winpe"
+version = "0.1.0"
 
 [[package]]
 name = "xz4rust"

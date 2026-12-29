@@ -18,10 +18,11 @@ use uefi::{Guid, Status};
 use vader_boot::cpio;
 use vader_boot::dm;
 use vader_boot::profile::{self, InjectedFile, ProfileContext};
-use vader_iso::{Error as IsoError, IsoImage, ReadAt};
-use vader_ntfs::{Ntfs, NtfsFile};
+use vader_iso::IsoImage;
+use vader_ntfs::Ntfs;
 
-use crate::volume::{FoundIso, UefiBlockDevice};
+use crate::volume::{FoundIso, IsoSource, UefiBlockDevice};
+use crate::win;
 
 /// `EFI_DEVICE_PATH_PROTOCOL` GUID.
 const DEVICE_PATH_GUID: Guid = Guid::parse_or_panic("09576e91-6d3f-11d2-8e39-00a0c969723b");
@@ -93,30 +94,6 @@ unsafe extern "efiapi" fn load_file2(
     Status::SUCCESS
 }
 
-/// Random access to one file inside the NTFS volume, adapted for the ISO
-/// reader.
-struct NtfsIsoReader<'a> {
-    ntfs: &'a mut Ntfs<UefiBlockDevice>,
-    file: NtfsFile,
-}
-
-impl ReadAt for NtfsIsoReader<'_> {
-    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<(), IsoError> {
-        let mut done = 0usize;
-        while done < buf.len() {
-            let read = self
-                .ntfs
-                .read_file_at(&self.file, offset + done as u64, &mut buf[done..])
-                .map_err(|_| IsoError::Io)?;
-            if read == 0 {
-                return Err(IsoError::Io);
-            }
-            done += read;
-        }
-        Ok(())
-    }
-}
-
 /// Boot the ISO described by `iso` (found on an NTFS volume).
 ///
 /// On success this never returns: the Linux kernel takes over the machine.
@@ -145,12 +122,20 @@ pub fn boot_iso(iso: &FoundIso) -> Result<(), String> {
         table.push_str(line);
     }
 
-    let reader = NtfsIsoReader {
-        ntfs: &mut ntfs,
-        file,
-    };
+    let reader = IsoSource::new(ntfs, file);
     let mut image =
         IsoImage::open(reader).map_err(|err| format!("Cannot read the ISO filesystem: {err:?}"))?;
+
+    // Windows media: boot through a virtual read-only CD-ROM.
+    let has_windows_loader = image
+        .lookup("/efi/boot/bootx64.efi")
+        .map_err(|err| format!("Cannot read the ISO filesystem: {err:?}"))?
+        .is_some_and(|entry| !entry.is_dir);
+    if has_windows_loader || (image.has_udf() && !image.has_rock_ridge() && !image.has_joliet()) {
+        let source = image.into_inner();
+        return win::boot_windows(source, &iso.name, Vec::new());
+    }
+
     let context = ProfileContext {
         ntfs_uuid: &uuid,
         dm_table: &table,

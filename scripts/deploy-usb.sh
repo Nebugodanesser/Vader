@@ -76,6 +76,7 @@ for part in "$esp" "$data"; do
 done
 
 "$root/scripts/build-uefi.sh"
+"$root/scripts/build-winpe.sh"
 
 mnt_esp="$(mktemp -d)"
 mnt_data="$(mktemp -d)"
@@ -88,9 +89,12 @@ trap cleanup EXIT
 
 $SUDO mount -t vfat "$esp" "$mnt_esp"
 $SUDO install -D -m 0644 "$root/esp/EFI/BOOT/BOOTX64.EFI" "$mnt_esp/EFI/BOOT/BOOTX64.EFI"
+$SUDO install -D -m 0644 "$root/assets/winpe/winpe.cfg" "$mnt_esp/EFI/VADER/winpe.cfg"
 
+$SUDO mount -t ntfs-3g "$data" "$mnt_data"
+$SUDO cp "$root/assets/winpe/Autounattend.xml" "$mnt_data/Autounattend.xml"
+$SUDO cp "$root/target/winpe/vader-winpe.exe" "$mnt_data/vader-winpe.exe"
 if [ "${#isos[@]}" -gt 0 ]; then
-  $SUDO mount -t ntfs-3g "$data" "$mnt_data"
   # Older Vader media used an ISO/ directory; keep the new layout clean.
   if [ -d "$mnt_data/ISO" ]; then
     $SUDO rm -rf "$mnt_data/ISO"
@@ -109,9 +113,9 @@ if [ "${#isos[@]}" -gt 0 ]; then
     echo "copying $name ($(du -h "$iso" | cut -f1))..."
     $SUDO cp --reflink=auto "$iso" "$mnt_data/$name"
   done
-  $SUDO sync
-  $SUDO umount "$mnt_data"
 fi
+$SUDO sync
+$SUDO umount "$mnt_data"
 
 $SUDO sync
 $SUDO umount "$mnt_esp"
