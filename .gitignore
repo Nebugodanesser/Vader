@@ -12,3 +12,6 @@
 
 __pycache__/
 *.pyc
+
+# Small ISO fixtures required by host tests.
+!crates/vader-iso/tests/data/*.iso
