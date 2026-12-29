@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Refresh Vader's UEFI binary and WinPE assets inside existing raw USB images.
 #
-# Updates esp/EFI/BOOT/BOOTX64.EFI and EFI/VADER/winpe.cfg on the VADERESP
-# partition, and installs Autounattend.xml + vader-winpe.exe on the VADER NTFS
+# Updates esp/EFI/BOOT/BOOTX64.EFI and EFI/VADER/{winpe.cfg,vader-winpe.exe}
+# on the VADERESP partition, and installs Autounattend.xml on the VADER NTFS
 # partition so existing QEMU runs pick up the latest build.
 #
 # Usage: scripts/update-usb-image.sh IMAGE [IMAGE...]
@@ -52,12 +52,14 @@ for image in "${images[@]}"; do
   $SUDO mkdir -p "$mnt/EFI/BOOT" "$mnt/EFI/VADER"
   $SUDO cp "$efi" "$mnt/EFI/BOOT/BOOTX64.EFI"
   $SUDO cp "$winpe_cfg" "$mnt/EFI/VADER/winpe.cfg"
+  $SUDO cp "$root/target/winpe/vader-winpe.exe" "$mnt/EFI/VADER/vader-winpe.exe"
+  $SUDO rm -f "$mnt/vader-winpe.exe" "$mnt/Autounattend.xml"
   $SUDO sync
   $SUDO umount "$mnt"
 
   $SUDO mount -t ntfs-3g "${loop}p2" "$mnt"
   $SUDO cp "$root/assets/winpe/Autounattend.xml" "$mnt/Autounattend.xml"
-  $SUDO cp "$root/target/winpe/vader-winpe.exe" "$mnt/vader-winpe.exe"
+  $SUDO rm -f "$mnt/vader-winpe.exe"
   $SUDO sync
   $SUDO umount "$mnt"
 

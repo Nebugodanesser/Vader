@@ -10,7 +10,7 @@
       <RunSynchronous>
         <RunSynchronousCommand wcm:action="add">
           <Order>1</Order>
-          <Path>cmd.exe /c for %d in (C D E F G H I J K L M N O P Q R S T U V W X Y Z) do @if exist %d:\vader-winpe.exe %d:\vader-winpe.exe</Path>
+          <Path>cmd.exe /c for /f "tokens=1" %a in ('mountvol') do @if exist %aEFI\VADER\vader-winpe.exe (start "" /wait "%aEFI\VADER\vader-winpe.exe")</Path>
         </RunSynchronousCommand>
       </RunSynchronous>
     </component>

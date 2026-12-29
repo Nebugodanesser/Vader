@@ -90,10 +90,12 @@ trap cleanup EXIT
 $SUDO mount -t vfat "$esp" "$mnt_esp"
 $SUDO install -D -m 0644 "$root/esp/EFI/BOOT/BOOTX64.EFI" "$mnt_esp/EFI/BOOT/BOOTX64.EFI"
 $SUDO install -D -m 0644 "$root/assets/winpe/winpe.cfg" "$mnt_esp/EFI/VADER/winpe.cfg"
+$SUDO install -D -m 0644 "$root/target/winpe/vader-winpe.exe" "$mnt_esp/EFI/VADER/vader-winpe.exe"
+$SUDO rm -f "$mnt_esp/vader-winpe.exe" "$mnt_esp/Autounattend.xml"
 
 $SUDO mount -t ntfs-3g "$data" "$mnt_data"
 $SUDO cp "$root/assets/winpe/Autounattend.xml" "$mnt_data/Autounattend.xml"
-$SUDO cp "$root/target/winpe/vader-winpe.exe" "$mnt_data/vader-winpe.exe"
+$SUDO rm -f "$mnt_data/vader-winpe.exe"
 if [ "${#isos[@]}" -gt 0 ]; then
   # Older Vader media used an ISO/ directory; keep the new layout clean.
   if [ -d "$mnt_data/ISO" ]; then

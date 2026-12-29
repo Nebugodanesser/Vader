@@ -101,10 +101,14 @@ M5 progress:
 - [x] Serve the ISO's `efisys_noprompt.bin` in place of the prompting El Torito
   image (with a controller reconnect so the firmware reloads it), so Windows
   starts without a hidden "Press any key" prompt.
-- [x] Pure-Rust WinPE helper, `Autounattend.xml` and ESP `winpe.cfg` staging in
-  USB preparation scripts.
+- [x] Pure-Rust WinPE helper staged in `EFI/VADER/vader-winpe.exe` on the ESP,
+  with `winpe.cfg` on the ESP and `Autounattend.xml` on the NTFS root.
 - [x] Attach the QEMU test USB image as removable storage so Windows Setup
   reads `Autounattend.xml`.
+- [x] QEMU verified: `vader-winpe.exe` on the ESP is launched via `mountvol`
+  volume-GUID lookup from `Autounattend.xml` on the NTFS root and mounts the
+  ISO. Windows Setup only auto-discovers `Autounattend.xml` on the NTFS root,
+  so only the helper moved to the ESP.
 - [x] QEMU verified: Windows 10 setup language screen, WinPE helper mounts the
   ISO, edition selection sees `install.wim`.
 - [x] QEMU verified: Windows 11 setup product-key screen with WinPE helper

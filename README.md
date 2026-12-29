@@ -99,15 +99,17 @@ sudo apt install gcc-mingw-w64-x86-64 parted dosfstools ntfs-3g \
 ```text
 /dev/sdX
 ├── p1  FAT32  VADERESP  (ESP)
-│   └── EFI/BOOT/BOOTX64.EFI, EFI/VADER/winpe.cfg
+│   └── EFI/BOOT/BOOTX64.EFI, EFI/VADER/winpe.cfg,
+│       EFI/VADER/vader-winpe.exe
 └── p2  NTFS   VADER     (data partition)
     ├── *.iso            (ISO files in the root)
-    ├── Autounattend.xml
-    └── vader-winpe.exe
+    └── Autounattend.xml
 ```
 
-The ISO files are never rewritten. `Autounattend.xml` and `vader-winpe.exe`
-are used only by Windows Setup; keep them on the NTFS partition.
+The ISO files are never rewritten. `Autounattend.xml` stays on the NTFS
+partition because Windows Setup only auto-discovers it at the root of the boot
+media. It locates the ESP by volume GUID with `mountvol` and runs the helper
+from `EFI/VADER/vader-winpe.exe`.
 
 ## QEMU/OVMF testing
 
@@ -157,8 +159,9 @@ python3 tools/qemu.py stop
   create the El Torito filesystem, substitutes the ISO's
   `efisys_noprompt.bin` so Windows does not wait for a hidden keypress, and
   starts the boot image with `LoadImage` / `StartImage`. Inside WinPE,
-  `Autounattend.xml` runs the pure-Rust helper, which attaches the original ISO
-  with `OpenVirtualDisk` / `AttachVirtualDisk` and locates the Windows media.
+  `Autounattend.xml` locates the ESP and runs the pure-Rust helper from
+  `EFI/VADER/vader-winpe.exe`; the helper attaches the original ISO with
+  `OpenVirtualDisk` / `AttachVirtualDisk` and locates the Windows media.
 
 ## Limitations
 
@@ -169,9 +172,9 @@ python3 tools/qemu.py stop
 - Only ISO files stored in the root of NTFS volumes are discovered. Compressed
   or encrypted NTFS files are not supported.
 - On a standard removable USB stick, Windows 8.1 WinPE exposes only the first
-  partition, so the NTFS partition (and the WinPE helper/ISO on it) is not
-  visible for a full Windows 8.1 installation. Windows 10 1703+ and Windows 11
-  do not have this limitation.
+  partition, so the NTFS partition holding the ISO is not visible for a full
+  Windows 8.1 installation. Windows 10 1703+ and Windows 11 do not have this
+  limitation.
 - Linux support is profile-based; an ISO without a supported kernel/initrd
   layout is reported as unsupported rather than booted generically.
 
