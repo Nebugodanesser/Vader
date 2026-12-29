@@ -15,7 +15,9 @@ use core::time::Duration;
 use uefi::boot::{self, EventType, TimerTrigger, Tpl};
 use uefi::prelude::*;
 use uefi::runtime::{self, ResetType};
-use vader_ui::{render_notice, Canvas, IsoEntry, Notice, Picker, PickerAction};
+use vader_ui::{
+    detect_flavor, render_notice, Canvas, IsoEntry, IsoFlavor, Notice, Picker, PickerAction,
+};
 use vader_ui_core::{Key, Size, Theme, UiEvent};
 use vader_ui_text::TextEngine;
 use vader_ui_uefi::{GopRenderer, InputDevices};
@@ -131,10 +133,17 @@ fn run() -> uefi::Result<()> {
                 PickerAction::None => {}
                 PickerAction::Boot(index) => {
                     if let Some(iso) = catalog.get(index) {
+                        let detail = match detect_flavor(&iso.name) {
+                            IsoFlavor::Windows => {
+                                String::from("Loading the Windows boot loader...")
+                            }
+                            IsoFlavor::Linux => String::from("Loading the kernel and initrd..."),
+                            IsoFlavor::Other => String::from("Loading the boot loader..."),
+                        };
                         let loading = NoticeData {
                             title: String::from("Starting boot"),
                             body: iso.name.clone(),
-                            detail: String::from("Loading the kernel and initrd..."),
+                            detail,
                             hint: String::new(),
                         };
                         paint_notice(&mut canvas, size, &theme, &mut text, &loading);

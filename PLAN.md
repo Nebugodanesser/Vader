@@ -98,6 +98,9 @@ M5 progress:
 - [x] Synthetic SATA optical device path with firmware-created El Torito and
   volume child handles (matches real CD layout; fixes Win8.1 `EFI_NO_MAPPING`).
 - [x] Load the El Torito `BOOTX64.EFI` through `LoadImage`/`StartImage`.
+- [x] Serve the ISO's `efisys_noprompt.bin` in place of the prompting El Torito
+  image (with a controller reconnect so the firmware reloads it), so Windows
+  starts without a hidden "Press any key" prompt.
 - [x] Pure-Rust WinPE helper, `Autounattend.xml` and ESP `winpe.cfg` staging in
   USB preparation scripts.
 - [x] Attach the QEMU test USB image as removable storage so Windows Setup

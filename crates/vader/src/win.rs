@@ -37,6 +37,8 @@ const BLOCK_SIZE: u64 = 2048;
 const CDROM_NODE_TYPE: u8 = 0x04;
 /// Subtype of a `Media(CdRom)` device path node.
 const CDROM_NODE_SUBTYPE: u8 = 0x02;
+/// Size of a `Media(CdRom)` device path node, including its header.
+const CDROM_NODE_LEN: usize = 24;
 /// Hardware device path prefix of the virtual drive.
 ///
 /// The drive looks like a SATA optical drive behind a PCI bridge. The prefix
@@ -382,18 +384,28 @@ fn boot_loader_path(handle: Handle) -> Option<&'static str> {
     None
 }
 
+/// Filesystems created by the firmware for the virtual CD.
+struct BootFilesystem {
+    path: Vec<u8>,
+    loader: &'static str,
+    eltorito_start_lba: Option<u64>,
+    outer_handles: Vec<Handle>,
+}
+
 /// Locate the El Torito filesystem created by the firmware for our virtual CD.
 ///
-/// Returns the filesystem's device path bytes and the loader path within it.
-/// The El Torito child (`CDROM(0, ...)`) is preferred; the outer volume is a
-/// fallback for ISOs without an El Torito boot image.
-fn find_boot_filesystem(cd: &VirtualCdHandle) -> Result<(Vec<u8>, &'static str), String> {
+/// The El Torito child (`CDROM(...)`) is preferred; the outer volume is used
+/// to read the no-prompt El Torito image that Windows ISOs ship alongside the
+/// prompting one.
+fn find_boot_filesystem(cd: &VirtualCdHandle) -> Result<BootFilesystem, String> {
     // SAFETY: the context is a leaked VirtualCd.
     let parent_node = unsafe { (*(cd.context as *const VirtualCd)).device_path };
     const PREFIX_LEN: usize = DEVICE_PATH_PREFIX.len();
     let prefix = &parent_node[..PREFIX_LEN];
     let handles = boot::find_handles::<SimpleFileSystem>()
         .map_err(|err| format!("Cannot enumerate filesystems: {err:?}"))?;
+    let mut eltorito: Option<BootFilesystem> = None;
+    let mut outer_handles = Vec::new();
     let mut fallback: Option<(Vec<u8>, &'static str)> = None;
     for handle in handles {
         if handle == cd.handle {
@@ -405,21 +417,89 @@ fn find_boot_filesystem(cd: &VirtualCdHandle) -> Result<(Vec<u8>, &'static str),
         if path.len() < PREFIX_LEN || &path[..PREFIX_LEN] != prefix {
             continue;
         }
-        // The El Torito child handle has a CdRom node right after the prefix.
-        let eltorito_child = path.len() >= PREFIX_LEN + 4
+        // A child handle created for an El Torito image has a CdRom node
+        // right after the hardware prefix; its start LBA follows BootEntry.
+        let cdrom_start = if path.len() >= PREFIX_LEN + CDROM_NODE_LEN
             && path[PREFIX_LEN] == CDROM_NODE_TYPE
-            && path[PREFIX_LEN + 1] == CDROM_NODE_SUBTYPE;
-        let Some(loader) = boot_loader_path(handle) else {
-            continue;
+            && path[PREFIX_LEN + 1] == CDROM_NODE_SUBTYPE
+        {
+            let mut bytes = [0u8; 8];
+            bytes.copy_from_slice(&path[PREFIX_LEN + 8..PREFIX_LEN + 16]);
+            Some(u64::from_le_bytes(bytes))
+        } else {
+            None
         };
-        if eltorito_child {
-            return Ok((path, loader));
-        }
-        if fallback.is_none() {
-            fallback = Some((path, loader));
+        if cdrom_start.is_some() {
+            if eltorito.is_none() {
+                if let Some(loader) = boot_loader_path(handle) {
+                    eltorito = Some(BootFilesystem {
+                        path,
+                        loader,
+                        eltorito_start_lba: cdrom_start,
+                        outer_handles: Vec::new(),
+                    });
+                }
+            }
+        } else {
+            outer_handles.push(handle);
+            if fallback.is_none() {
+                if let Some(loader) = boot_loader_path(handle) {
+                    fallback = Some((path, loader));
+                }
+            }
         }
     }
-    fallback.ok_or_else(|| String::from("The virtual CD filesystem did not appear"))
+    if let Some(mut fs) = eltorito {
+        fs.outer_handles = outer_handles;
+        return Ok(fs);
+    }
+    fallback
+        .map(|(path, loader)| BootFilesystem {
+            path,
+            loader,
+            eltorito_start_lba: None,
+            outer_handles,
+        })
+        .ok_or_else(|| String::from("The virtual CD filesystem did not appear"))
+}
+
+/// Read `efisys_noprompt.bin` from the ISO's outer filesystem, if present.
+///
+/// Windows ISOs include a second El Torito FAT image whose `BOOTX64.EFI`
+/// skips the "Press any key to boot from CD or DVD" prompt. Serving it in
+/// place of the prompting image lets Windows start unattended.
+fn read_noprompt_image(handles: &[Handle]) -> Option<Vec<u8>> {
+    for &handle in handles {
+        let Ok(proto) = boot::open_protocol_exclusive::<SimpleFileSystem>(handle) else {
+            continue;
+        };
+        let mut fs = FileSystem::new(proto);
+        for candidate in [
+            "\\efi\\microsoft\\boot\\efisys_noprompt.bin",
+            "\\EFI\\Microsoft\\Boot\\efisys_noprompt.bin",
+        ] {
+            let Ok(path) = CString16::try_from(candidate) else {
+                continue;
+            };
+            let path = PathBuf::from(path);
+            if let Ok(data) = fs.read(&path) {
+                if data.len() >= 4096 && data.len() as u64 % BLOCK_SIZE == 0 {
+                    return Some(data);
+                }
+            }
+        }
+    }
+    None
+}
+
+impl VirtualCdHandle {
+    /// Add a byte-range patch to the ISO served by this virtual drive.
+    fn add_patch(&self, offset: u64, data: Vec<u8>) {
+        // SAFETY: the leaked object lives for the firmware session and the
+        // virtual drive is not being read while this is called.
+        let state = unsafe { &mut *(*self.context).state.get() };
+        state.patches.push(OverlayPatch { offset, data });
+    }
 }
 
 /// Append a `FilePath` node and the end node to a device path.
@@ -477,8 +557,20 @@ pub fn boot_windows(
 ) -> Result<(), String> {
     write_winpe_config(iso_name)?;
     let cd = install_virtual_cd(source, patches)?;
-    let (fs_path, loader) = find_boot_filesystem(&cd)?;
-    let full_path = build_file_path(&fs_path, loader)?;
+    let mut fs = find_boot_filesystem(&cd)?;
+    if let Some(start_lba) = fs.eltorito_start_lba {
+        if let Some(image) = read_noprompt_image(&fs.outer_handles) {
+            cd.add_patch(start_lba * BLOCK_SIZE, image);
+            // Reconnect the controller so the firmware's El Torito and FAT
+            // drivers reread the replaced boot image and drop cached sectors.
+            let _ = boot::disconnect_controller(cd.handle, None, None);
+            if let Err(err) = boot::connect_controller(cd.handle, &[], None, true) {
+                return Err(format!("Cannot mount the virtual CD-ROM: {err:?}"));
+            }
+            fs = find_boot_filesystem(&cd)?;
+        }
+    }
+    let full_path = build_file_path(&fs.path, fs.loader)?;
     let device_path: &DevicePath = full_path
         .as_slice()
         .try_into()

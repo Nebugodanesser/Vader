@@ -620,19 +620,19 @@ impl Picker {
                     size_color,
                 );
 
-                // Flavor badge: compact black type on an accent pill, smaller
-                // than the secondary text so it reads as a quiet tag.
+                // Flavor badge: compact black type on an accent pill, much
+                // smaller than the secondary text so it reads as a quiet tag.
                 let label = entry.flavor.label();
-                let badge_px = ((m.small_px * 2 + 1) / 3).max(10);
+                let badge_px = (m.small_px / 2).max(8);
                 let badge_m = text.measure("Ag", badge_px);
                 let label_w = text.width(label, badge_px);
-                let badge_pad = m.scaled(7.0).max(4);
+                let badge_pad = m.scaled(5.0).max(3);
                 let badge_w = label_w + 2 * badge_pad;
-                let badge_h = badge_m.line_height + m.scaled(4.0);
+                let badge_h = badge_m.line_height + m.scaled(3.0).max(2);
                 let badge_x = size_x - m.scaled(14.0) - badge_w;
                 let badge_y = row.y + (row.height - badge_h) / 2;
                 let badge = Rect::new(badge_x, badge_y, badge_w, badge_h);
-                let badge_radius = m.scaled(6.0).max(4);
+                let badge_radius = m.scaled(5.0).max(3);
                 let badge_fill = if selected || hovered {
                     theme.accent_bright
                 } else {
