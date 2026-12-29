@@ -126,12 +126,11 @@ pub fn boot_iso(iso: &FoundIso) -> Result<(), String> {
     let mut image =
         IsoImage::open(reader).map_err(|err| format!("Cannot read the ISO filesystem: {err:?}"))?;
 
-    // Windows media: boot through a virtual read-only CD-ROM.
-    let has_windows_loader = image
-        .lookup("/efi/boot/bootx64.efi")
-        .map_err(|err| format!("Cannot read the ISO filesystem: {err:?}"))?
-        .is_some_and(|entry| !entry.is_dir);
-    if has_windows_loader || (image.has_udf() && !image.has_rock_ridge() && !image.has_joliet()) {
+    // Windows media store their filesystem in UDF and carry only a minimal
+    // ISO 9660 descriptor, so Vader's ISO reader sees an empty root for them.
+    // Boot them through a virtual read-only CD-ROM. Linux ISOs also ship
+    // `/efi/boot/bootx64.efi`, so that file must not be used to detect Windows.
+    if image.has_udf() && !image.has_rock_ridge() && !image.has_joliet() {
         let source = image.into_inner();
         return win::boot_windows(source, &iso.name, Vec::new());
     }
