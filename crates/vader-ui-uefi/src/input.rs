@@ -2,9 +2,11 @@
 
 use alloc::vec::Vec;
 use core::result::Result;
-use uefi::boot::{self, ScopedProtocol};
+use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams, ScopedProtocol};
 use uefi::proto::console::pointer::{AbsolutePointer, Pointer};
 use uefi::proto::console::text::{Input, Key as UefiKey, ScanCode};
+use uefi::proto::ProtocolPointer;
+use uefi::Handle;
 use vader_ui_core::{Key, Point, PointerButton, Size, UiEvent};
 
 /// Errors produced while setting up input devices.
@@ -27,11 +29,17 @@ pub struct PointerState {
     pub left_down: bool,
 }
 
+/// An absolute pointer plus the last raw state it reported.
+struct AbsoluteSlot {
+    proto: ScopedProtocol<AbsolutePointer>,
+    last: Option<(u64, u64, bool)>,
+}
+
 /// All discovered human-interface devices plus cursor state.
 pub struct InputDevices {
     keyboard: ScopedProtocol<Input>,
     pointers: Vec<ScopedProtocol<Pointer>>,
-    absolute: Vec<ScopedProtocol<AbsolutePointer>>,
+    absolute: Vec<AbsoluteSlot>,
     screen: Size,
     cursor: Point,
     left_down: bool,
@@ -43,24 +51,57 @@ pub struct InputDevices {
 impl InputDevices {
     /// Open the keyboard and every available relative/absolute pointer.
     pub fn new(screen: Size) -> Result<Self, InputError> {
-        let keyboard_handle =
-            boot::get_handle_for_protocol::<Input>().map_err(|_| InputError::Keyboard)?;
-        let keyboard = boot::open_protocol_exclusive::<Input>(keyboard_handle)
-            .map_err(|_| InputError::Keyboard)?;
+        // Console input protocols must be opened shared: firmware often
+        // exposes SimpleTextInput, SimplePointer and AbsolutePointer on the
+        // same console handle, and an exclusive open of the keyboard can make
+        // the pointer protocols unavailable or disconnect their drivers.
+        let input_handles = boot::find_handles::<Input>().unwrap_or_default();
+        // EDK2's console splitter aggregates every keyboard and pointer behind
+        // one virtual handle that carries TextInput together with the pointer
+        // protocols. Prefer it so physical devices are not also polled twice.
+        let splitter = input_handles
+            .iter()
+            .copied()
+            .find(|&handle| supports::<Pointer>(handle) || supports::<AbsolutePointer>(handle));
+        let keyboard_handle = splitter
+            .or_else(|| input_handles.first().copied())
+            .ok_or(InputError::Keyboard)?;
+        let keyboard = open_shared::<Input>(keyboard_handle).ok_or(InputError::Keyboard)?;
 
         let mut pointers = Vec::new();
-        if let Ok(handles) = boot::find_handles::<Pointer>() {
-            for handle in handles {
-                if let Ok(p) = boot::open_protocol_exclusive::<Pointer>(handle) {
-                    pointers.push(p);
+        let mut absolute = Vec::new();
+        if let Some(handle) = splitter {
+            if let Some(mut p) = open_shared::<Pointer>(handle) {
+                // Initialise the device before polling it. Some firmware
+                // only starts reporting state after Reset.
+                let _ = p.reset(false);
+                pointers.push(p);
+            }
+            if let Some(mut p) = open_shared::<AbsolutePointer>(handle) {
+                let _ = p.reset(false);
+                absolute.push(AbsoluteSlot {
+                    proto: p,
+                    last: None,
+                });
+            }
+        } else {
+            if let Ok(handles) = boot::find_handles::<Pointer>() {
+                for handle in handles {
+                    if let Some(mut p) = open_shared::<Pointer>(handle) {
+                        let _ = p.reset(false);
+                        pointers.push(p);
+                    }
                 }
             }
-        }
-        let mut absolute = Vec::new();
-        if let Ok(handles) = boot::find_handles::<AbsolutePointer>() {
-            for handle in handles {
-                if let Ok(p) = boot::open_protocol_exclusive::<AbsolutePointer>(handle) {
-                    absolute.push(p);
+            if let Ok(handles) = boot::find_handles::<AbsolutePointer>() {
+                for handle in handles {
+                    if let Some(mut p) = open_shared::<AbsolutePointer>(handle) {
+                        let _ = p.reset(false);
+                        absolute.push(AbsoluteSlot {
+                            proto: p,
+                            last: None,
+                        });
+                    }
                 }
             }
         }
@@ -152,11 +193,24 @@ impl InputDevices {
         }
 
         // Absolute pointers (tablets, touchscreens, QEMU usb-tablet).
-        for p in self.absolute.iter_mut() {
-            let Ok(Some(state)) = p.read_state() else {
+        // Firmware keeps reporting the last absolute state on every poll, so
+        // only apply a sample when it actually changed. Otherwise a stale
+        // tablet reading would immediately pull the cursor back after a
+        // relative mouse moved it.
+        for slot in self.absolute.iter_mut() {
+            let left = slot.proto.read_state().ok().flatten().map(|state| {
+                let left = state.active_buttons & 1 != 0;
+                (state.current_x, state.current_y, left)
+            });
+            let Some((raw_x, raw_y, left)) = left else {
                 continue;
             };
-            let mode = p.mode();
+            let sample = (raw_x, raw_y, left);
+            if slot.last == Some(sample) {
+                continue;
+            }
+            slot.last = Some(sample);
+            let mode = slot.proto.mode();
             let span_x = mode
                 .absolute_max_x
                 .saturating_sub(mode.absolute_min_x)
@@ -165,8 +219,8 @@ impl InputDevices {
                 .absolute_max_y
                 .saturating_sub(mode.absolute_min_y)
                 .max(1) as i64;
-            let rel_x = (state.current_x as i64 - mode.absolute_min_x as i64).clamp(0, span_x);
-            let rel_y = (state.current_y as i64 - mode.absolute_min_y as i64).clamp(0, span_y);
+            let rel_x = (raw_x as i64 - mode.absolute_min_x as i64).clamp(0, span_x);
+            let rel_y = (raw_y as i64 - mode.absolute_min_y as i64).clamp(0, span_y);
             let x = ((rel_x * (self.screen.width.saturating_sub(1) as i64)) / span_x) as i32;
             let y = ((rel_y * (self.screen.height.saturating_sub(1) as i64)) / span_y) as i32;
             let new = Point::new(x, y);
@@ -174,7 +228,6 @@ impl InputDevices {
                 self.cursor = new;
                 out.push(UiEvent::PointerMove { x, y });
             }
-            let left = state.active_buttons & 1 != 0;
             if left != self.left_down {
                 self.left_down = left;
                 out.push(UiEvent::PointerButton {
@@ -186,6 +239,31 @@ impl InputDevices {
             }
         }
     }
+}
+
+fn supports<P: ProtocolPointer + ?Sized>(handle: Handle) -> bool {
+    boot::test_protocol::<P>(OpenProtocolParams {
+        handle,
+        agent: boot::image_handle(),
+        controller: None,
+    })
+    .unwrap_or(false)
+}
+
+fn open_shared<P: ProtocolPointer + ?Sized>(handle: Handle) -> Option<ScopedProtocol<P>> {
+    // SAFETY: the protocol interface stays valid while the returned
+    // ScopedProtocol is alive, and Vader only polls input state read-only.
+    unsafe {
+        boot::open_protocol::<P>(
+            OpenProtocolParams {
+                handle,
+                agent: boot::image_handle(),
+                controller: None,
+            },
+            OpenProtocolAttributes::GetProtocol,
+        )
+    }
+    .ok()
 }
 
 fn map_key(key: UefiKey) -> Option<Key> {

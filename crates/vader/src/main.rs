@@ -8,6 +8,7 @@
 
 extern crate alloc;
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::time::Duration;
@@ -106,6 +107,27 @@ fn run() -> uefi::Result<()> {
     let mut picker = Picker::new(entries);
     let mut canvas = Canvas::new(size);
 
+    let (relative_pointers, absolute_pointers) = input.pointer_counts();
+    win::debug_line(&format!(
+        "vader: pointer devices: {relative_pointers} relative, {absolute_pointers} absolute"
+    ));
+    // Make the software cursor visible from the start when firmware exposes
+    // at least one pointer protocol. Without this the picker only receives
+    // its first PointerMove after the mouse is moved.
+    if relative_pointers + absolute_pointers > 0 {
+        let cursor = input.cursor();
+        picker.handle_event(
+            UiEvent::PointerMove {
+                x: cursor.x,
+                y: cursor.y,
+            },
+            0,
+            size,
+            &theme,
+            &mut text,
+        );
+    }
+
     // SAFETY: the timer event has no notify callback and never outlives boot
     // services; it is only waited on in the application loop.
     let timer = unsafe { boot::create_event(EventType::TIMER, Tpl::APPLICATION, None, None)? };
@@ -118,6 +140,14 @@ fn run() -> uefi::Result<()> {
     loop {
         let mut events = Vec::new();
         input.poll(&mut events);
+        for e in &events {
+            if let UiEvent::PointerMove { x, y } = e {
+                win::debug_line(&format!("vader: pointer move {x},{y}"));
+            }
+            if let UiEvent::PointerButton { pressed, x, y, .. } = e {
+                win::debug_line(&format!("vader: pointer button {pressed} {x},{y}"));
+            }
+        }
         if !events.is_empty() {
             dirty = true;
         }
@@ -128,6 +158,25 @@ fn run() -> uefi::Result<()> {
                     notice = None;
                 }
                 continue;
+            }
+            if let UiEvent::Key(Key::Character(ch)) = event {
+                if matches!(ch, 'i' | 'I' | 'ш' | 'Ш') {
+                    let (relative, absolute) = input.pointer_counts();
+                    let cursor = input.cursor();
+                    let detail = if relative + absolute == 0 {
+                        String::from("Firmware exposes no UEFI pointer protocol")
+                    } else {
+                        format!("Cursor: {}, {}", cursor.x, cursor.y)
+                    };
+                    notice = Some(NoticeData {
+                        title: String::from("Input diagnostics"),
+                        body: format!("Pointers: {relative} relative, {absolute} absolute"),
+                        detail,
+                        hint: String::from("Enter  Back"),
+                    });
+                    dirty = true;
+                    continue;
+                }
             }
             match picker.handle_event(event, now_ms, size, &theme, &mut text) {
                 PickerAction::None => {}

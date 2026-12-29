@@ -131,3 +131,35 @@ pub fn draw_cursor(canvas: &mut Canvas, hotspot: Point, scale: i32, fill: Color,
         canvas.fill_rect(rect, fill);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vader_ui_core::Size;
+
+    #[test]
+    fn cursor_draws_fill_and_outline() {
+        let mut canvas = Canvas::new(Size::new(64, 64));
+        let fill = Color::hex(0x00D5FF);
+        let outline = Color::hex(0x000000);
+        draw_cursor(&mut canvas, Point::new(10, 10), 1, fill, outline);
+        assert_eq!(canvas.pixel(10, 10), fill);
+        assert_eq!(canvas.pixel(9, 9), outline);
+        assert_eq!(canvas.pixel(11, 10), fill);
+        assert_eq!(canvas.pixel(12, 10), fill);
+    }
+
+    #[test]
+    fn cursor_scales_with_screen() {
+        let mut canvas = Canvas::new(Size::new(96, 96));
+        let fill = Color::hex(0xFFFFFF);
+        draw_cursor(&mut canvas, Point::new(20, 20), 2, fill, Color::BLACK);
+        for y in 20..22 {
+            for x in 20..22 {
+                assert_eq!(canvas.pixel(x, y), fill);
+            }
+        }
+        assert_eq!(canvas.pixel(22, 20), fill);
+        assert_eq!(canvas.pixel(20, 22), fill);
+    }
+}
