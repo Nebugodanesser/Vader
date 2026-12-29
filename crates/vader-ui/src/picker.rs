@@ -623,12 +623,16 @@ impl Picker {
                 // Flavor badge: compact black type on an accent pill, much
                 // smaller than the secondary text so it reads as a quiet tag.
                 let label = entry.flavor.label();
-                let badge_px = (m.small_px / 2).max(10);
-                let badge_m = text.measure("Ag", badge_px);
+                let badge_px = (m.small_px / 2).max(11);
                 let label_w = text.width(label, badge_px);
                 let badge_pad = m.scaled(5.0).max(3);
                 let badge_w = label_w + 2 * badge_pad;
-                let badge_h = badge_m.line_height + m.scaled(3.0).max(2);
+                // Build the pill around the visible ink box with symmetric
+                // padding so all-caps labels sit exactly in its vertical
+                // middle, independent of the font's descender metrics.
+                let (label_top, label_bottom) = text.visual_vertical_bounds(label, badge_px);
+                let ink_h = label_top - label_bottom;
+                let badge_h = ink_h + 2 * badge_pad;
                 let badge_x = size_x - m.scaled(14.0) - badge_w;
                 let badge_y = row.y + (row.height - badge_h) / 2;
                 let badge = Rect::new(badge_x, badge_y, badge_w, badge_h);
@@ -639,11 +643,8 @@ impl Picker {
                     theme.accent
                 };
                 canvas.fill_rounded_rect(badge, badge_radius, badge_fill);
-                // Center the visible ink box rather than the font line box so
-                // all-caps labels sit optically in the middle of the pill.
-                let (label_top, label_bottom) = text.visual_vertical_bounds(label, badge_px);
                 let label_x = badge_x + (badge_w - label_w) / 2;
-                let label_baseline = badge_y + badge_h / 2 + (label_top + label_bottom) / 2;
+                let label_baseline = badge_y + badge_pad + label_top;
                 canvas.draw_text(
                     text,
                     label_x,
