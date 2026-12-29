@@ -124,6 +124,18 @@ M5 progress:
 - Full verification on the USB device, annotated tag `v0.1.0`, GitHub release
   notes in English.
 
+M6 progress:
+
+- [x] English README with picker screenshot showing all 12 test ISOs,
+  Fedora Live boot screenshot, USB/QEMU instructions, architecture and
+  limitations.
+- [x] GitHub Actions CI: formatting, host tests, UEFI application build and
+  WinPE helper build.
+- [x] Latest build deployed to `/dev/sdb` (ISOs and Windows assets updated).
+- [ ] Real USB hardware verification.
+- [ ] Annotated tag `v0.1.0`.
+- [ ] GitHub release with English notes.
+
 ## Working rules
 
 - One logical change per commit; commit messages in English.
