@@ -117,6 +117,10 @@ M5 progress:
   installation is not possible from a standard removable USB stick because
   Windows 8.1 exposes only the first partition; multi-partition removable
   storage requires Windows 10 1703 or newer (winpe helper sees only the ESP).
+- [x] QEMU verified: Windows 7 Setup reaches the language screen through
+  Vader's virtual CD with OVMF 2024.02. OVMF 2025.11 fails with
+  `BlInitializeLibrary failed 0xc0000225`, reproduced with a direct QEMU
+  CD-ROM; documented in README.
 - [x] Real USB hardware verification (tracked in M6).
 - [ ] Windows 11 on real hardware may require TPM 2.0 and Secure Boot; no
   firmware-check bypass is implemented.

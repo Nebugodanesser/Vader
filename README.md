@@ -137,6 +137,18 @@ python3 tools/qemu.py stop
   stdvga adapter exposes its largest VBE mode.
 - Windows images need `--mem 4096` (or more) and must be started with
   `--usb-image` so the drive is attached as removable USB storage.
+- Windows 7 needs a pre-2025 OVMF build. OVMF 2025.11 fails before Windows
+  starts (`BlInitializeLibrary failed 0xc0000225`), including when the ISO is
+  attached directly to QEMU as a CD-ROM, so this is an upstream firmware
+  regression rather than a Vader issue. Windows 7 Setup reaches the language
+  screen through Vader with OVMF 2024.02:
+
+  ```bash
+  python3 tools/qemu.py start --usb-image target/usb-win7.img --mem 2048 \
+    --vga std \
+    --ovmf-code /path/to/OVMF_CODE_4M.fd \
+    --ovmf-vars /path/to/OVMF_VARS_4M.fd
+  ```
 - `--data IMAGE` or `--extra ...` attaches additional disk images. The
   all-distros picker screenshot above was captured by booting from one test
   image and attaching the other prepared test images as extra `virtio-blk-pci`
@@ -175,6 +187,10 @@ python3 tools/qemu.py stop
   partition, so the NTFS partition holding the ISO is not visible for a full
   Windows 8.1 installation. Windows 10 1703+ and Windows 11 do not have this
   limitation.
+- Windows 7 Setup does not boot with OVMF 2025.11 (`BlInitializeLibrary
+  failed 0xc0000225`) because of an upstream OVMF regression that also occurs
+  with a direct QEMU CD-ROM. Use an older OVMF (verified with 2024.02) for
+  Windows 7.
 - Linux support is profile-based; an ISO without a supported kernel/initrd
   layout is reported as unsupported rather than booted generically.
 
