@@ -117,7 +117,7 @@ M5 progress:
   installation is not possible from a standard removable USB stick because
   Windows 8.1 exposes only the first partition; multi-partition removable
   storage requires Windows 10 1703 or newer (winpe helper sees only the ESP).
-- [ ] Real USB hardware verification (tracked in M6).
+- [x] Real USB hardware verification (tracked in M6).
 - [ ] Windows 11 on real hardware may require TPM 2.0 and Secure Boot; no
   firmware-check bypass is implemented.
 
@@ -136,9 +136,9 @@ M6 progress:
 - [x] GitHub Actions CI: formatting, host tests, UEFI application build and
   WinPE helper build.
 - [x] Latest build deployed to `/dev/sdb` (ISOs and Windows assets updated).
-- [ ] Real USB hardware verification.
-- [ ] Annotated tag `v0.1.0`.
-- [ ] GitHub release with English notes.
+- [x] Real USB hardware verification.
+- [x] Annotated tag `v0.1.0`.
+- [x] GitHub release with English notes.
 
 ## Working rules
 
