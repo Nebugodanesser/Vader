@@ -277,6 +277,7 @@ fn map_key(key: UefiKey) -> Option<Key> {
             }
         }
         UefiKey::Special(scan) => match scan {
+            ScanCode::ESCAPE => Some(Key::Escape),
             ScanCode::UP => Some(Key::Up),
             ScanCode::DOWN => Some(Key::Down),
             ScanCode::LEFT => Some(Key::Left),
@@ -287,5 +288,27 @@ fn map_key(key: UefiKey) -> Option<Key> {
             ScanCode::PAGE_DOWN => Some(Key::PageDown),
             _ => None,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_escape_special_key() {
+        assert_eq!(
+            map_key(UefiKey::Special(ScanCode::ESCAPE)),
+            Some(Key::Escape)
+        );
+        assert_eq!(
+            map_key(UefiKey::Printable('\u{1b}'.try_into().unwrap())),
+            Some(Key::Escape)
+        );
+        assert_eq!(map_key(UefiKey::Special(ScanCode::UP)), Some(Key::Up));
+        assert_eq!(
+            map_key(UefiKey::Printable('d'.try_into().unwrap())),
+            Some(Key::Character('d'))
+        );
     }
 }
