@@ -46,7 +46,7 @@ A booted example:
 | Fedora live (dracut) | Fedora Workstation Live 45-1.4 |
 | CentOS Stream installer (anaconda) | CentOS Stream 9, CentOS Stream 10 |
 | Debian installer | Debian 12.0.0 netinst, 13.8.0 netinst |
-| Debian live (live-boot) | GParted Live 1.8.1-6 amd64 |
+| Debian live (live-boot) | GParted Live 1.8.1-6 amd64; Clonezilla Live 3.3.5-12 amd64 |
 | Proxmox VE installer | Proxmox VE 9.3-1 |
 | Windows (virtual CD-ROM + WinPE helper) | Windows 8.1, Windows 10 22H2, Windows 11 |
 
@@ -306,9 +306,10 @@ python3 tools/qemu.py stop
 - Linux support is profile-based; an ISO without a supported kernel/initrd
   layout is reported as unsupported rather than booted generically.
 - The Debian live-boot profile requires an initrd that ships `dmsetup` and the
-  `dm-mod` module (verified with GParted Live 1.8.1-6 amd64). GParted Live's
-  own default boot options include interactive keymap, language, and start-mode
-  prompts before the desktop; answer them just as when booting from CD/USB.
+  `dm-mod` module (verified with GParted Live 1.8.1-6 amd64 and Clonezilla Live
+  3.3.5-12 amd64). GParted Live and Clonezilla Live use their own interactive
+  keymap, language, and start-mode screens before their main interface; answer
+  them just as when booting from CD/USB.
 - The Proxmox VE profile requires an initrd that ships the `ntfs3` or `ntfs`
   kernel module (verified with Proxmox VE 9.3-1). With QEMU's `cirrus` VGA,
   Proxmox's graphical installer can fail in Xorg (`ScreenInit failed`); use
