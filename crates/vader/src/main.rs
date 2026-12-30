@@ -107,7 +107,11 @@ fn build_diagnostics(
         format!(
             "Files    : vader.cfg {}, vader.log {}",
             present_word(esp::exists(config::CONFIG_PATH)),
-            present_word(esp::exists(log::LOG_PATH))
+            if log::write_error() {
+                String::from("write failed")
+            } else {
+                String::from(present_word(esp::exists(log::LOG_PATH)))
+            }
         ),
     ];
     DiagnosticsView::new(summary, log::session_lines())

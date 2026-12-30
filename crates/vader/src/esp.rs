@@ -7,7 +7,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams};
+use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams, ScopedProtocol};
 use uefi::fs::{FileSystem, PathBuf};
 use uefi::proto::media::file::{Directory, File, FileAttribute, FileInfo, FileMode, RegularFile};
 use uefi::proto::media::fs::SimpleFileSystem;
@@ -25,21 +25,26 @@ fn path_buf(path: &str) -> Option<PathBuf> {
     CString16::try_from(path).ok().map(PathBuf::from)
 }
 
+fn open_shared(handle: Handle) -> Option<ScopedProtocol<SimpleFileSystem>> {
+    // SAFETY: the shared GetProtocol open is used only to access files on the
+    // ESP; the protocol is released when the ScopedProtocol is dropped.
+    unsafe {
+        boot::open_protocol::<SimpleFileSystem>(
+            OpenProtocolParams {
+                handle,
+                agent: boot::image_handle(),
+                controller: None,
+            },
+            OpenProtocolAttributes::GetProtocol,
+        )
+    }
+    .ok()
+}
+
 fn find_esp_handle() -> Option<Handle> {
     let handles = boot::find_handles::<SimpleFileSystem>().ok()?;
     for handle in handles {
-        // SAFETY: the shared GetProtocol open is read-only; the protocol is
-        // released before returning.
-        let Ok(proto) = (unsafe {
-            boot::open_protocol::<SimpleFileSystem>(
-                OpenProtocolParams {
-                    handle,
-                    agent: boot::image_handle(),
-                    controller: None,
-                },
-                OpenProtocolAttributes::GetProtocol,
-            )
-        }) else {
+        let Some(proto) = open_shared(handle) else {
             continue;
         };
         let mut fs = FileSystem::new(proto);
@@ -55,20 +60,36 @@ fn find_esp_handle() -> Option<Handle> {
     None
 }
 
-fn open_esp_fs() -> Option<FileSystem> {
+/// Open the ESP's SimpleFileSystem protocol.
+///
+/// Real firmware often keeps the ESP filesystem open itself (or opens it with
+/// an attribute that blocks EFI_OPEN_PROTOCOL_EXCLUSIVE), so Vader must use a
+/// shared GetProtocol open for both reads and writes. Exclusive opens work in
+/// OVMF but fail on some physical machines, which would silently leave
+/// `vader.cfg` unread and prevent `vader.log` from being created.
+fn open_esp_proto() -> Option<ScopedProtocol<SimpleFileSystem>> {
     let handle = find_esp_handle()?;
-    let proto = boot::open_protocol_exclusive::<SimpleFileSystem>(handle).ok()?;
-    Some(FileSystem::new(proto))
+    open_shared(handle)
 }
 
-/// Read an existing file from the ESP.
-pub fn read_file(path: &str) -> Option<Vec<u8>> {
-    let mut fs = open_esp_fs()?;
-    let path = path_buf(path)?;
-    if !fs.try_exists(&path).unwrap_or(false) {
-        return None;
+fn open_esp_fs() -> Option<FileSystem> {
+    Some(FileSystem::new(open_esp_proto()?))
+}
+
+/// Read an existing file from the ESP, distinguishing a missing file from an
+/// ESP access error.
+pub fn read_file(path: &str) -> Result<Option<Vec<u8>>, String> {
+    let mut fs = open_esp_fs().ok_or_else(|| String::from("the ESP is unavailable"))?;
+    let target = path_buf(path).ok_or_else(|| String::from("invalid ESP file path"))?;
+    let exists = fs
+        .try_exists(&target)
+        .map_err(|err| format!("cannot inspect {path}: {err:?}"))?;
+    if !exists {
+        return Ok(None);
     }
-    fs.read(&path).ok()
+    fs.read(&target)
+        .map(Some)
+        .map_err(|err| format!("cannot read {path}: {err:?}"))
 }
 
 /// True when the file exists on the ESP.
@@ -102,8 +123,7 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<(), String> {
 }
 
 fn open_root() -> Option<Directory> {
-    let handle = find_esp_handle()?;
-    let mut proto = boot::open_protocol_exclusive::<SimpleFileSystem>(handle).ok()?;
+    let mut proto = open_esp_proto()?;
     proto.open_volume().ok()
 }
 

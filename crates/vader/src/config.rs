@@ -16,10 +16,14 @@ pub struct LoadInfo {
     pub found: bool,
     pub applied: usize,
     pub warnings: usize,
+    pub read_error: bool,
 }
 
 impl LoadInfo {
     pub fn summary(&self) -> String {
+        if self.read_error {
+            return String::from("vader.cfg unreadable (ESP access error)");
+        }
         if !self.found {
             return String::from("default theme (vader.cfg not found)");
         }
@@ -41,14 +45,30 @@ impl LoadInfo {
 /// Read and apply `vader.cfg`, returning the effective theme and its status.
 pub fn load() -> (Theme, LoadInfo) {
     let base = Theme::vader();
-    let Some(bytes) = esp::read_file(CONFIG_PATH) else {
-        let info = LoadInfo {
-            found: false,
-            applied: 0,
-            warnings: 0,
-        };
-        log::line("config: vader.cfg not found, using the default theme");
-        return (base, info);
+    let bytes = match esp::read_file(CONFIG_PATH) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => {
+            let info = LoadInfo {
+                found: false,
+                applied: 0,
+                warnings: 0,
+                read_error: false,
+            };
+            log::line("config: vader.cfg not found, using the default theme");
+            return (base, info);
+        }
+        Err(err) => {
+            let info = LoadInfo {
+                found: false,
+                applied: 0,
+                warnings: 0,
+                read_error: true,
+            };
+            log::line(&format!(
+                "config: cannot read vader.cfg ({err}); using the default theme"
+            ));
+            return (base, info);
+        }
     };
 
     let text = match core::str::from_utf8(&bytes) {
@@ -61,6 +81,7 @@ pub fn load() -> (Theme, LoadInfo) {
                     found: true,
                     applied: 0,
                     warnings: 1,
+                    read_error: false,
                 },
             );
         }
@@ -73,6 +94,7 @@ pub fn load() -> (Theme, LoadInfo) {
         found: true,
         applied: parsed.applied,
         warnings: parsed.warnings.len(),
+        read_error: false,
     };
     log::line(&format!(
         "config: vader.cfg loaded ({} setting(s), {} warning(s), font_scale {:.2})",

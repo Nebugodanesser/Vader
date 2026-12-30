@@ -16,6 +16,7 @@ const MAX_SESSION_LINES: usize = 200;
 
 static mut SESSION: Vec<String> = Vec::new();
 static mut WARNED: bool = false;
+static mut WRITE_ERROR: bool = false;
 
 fn session() -> &'static mut Vec<String> {
     // SAFETY: Vader is single-threaded and only logs from the boot thread.
@@ -25,6 +26,16 @@ fn session() -> &'static mut Vec<String> {
 fn warned() -> &'static mut bool {
     // SAFETY: Vader is single-threaded.
     unsafe { &mut *core::ptr::addr_of_mut!(WARNED) }
+}
+
+fn write_error_slot() -> &'static mut bool {
+    // SAFETY: Vader is single-threaded.
+    unsafe { &mut *core::ptr::addr_of_mut!(WRITE_ERROR) }
+}
+
+/// True when the last attempt to persist a log line failed.
+pub fn write_error() -> bool {
+    *write_error_slot()
 }
 
 /// Write one byte to QEMU's debug console (port 0xe9) for early diagnostics.
@@ -74,10 +85,14 @@ pub fn line(message: &str) {
     let mut file_line = Vec::with_capacity(entry.len() + 1);
     file_line.extend_from_slice(entry.as_bytes());
     file_line.push(b'\n');
-    if let Err(err) = esp::append_file(LOG_PATH, &file_line, MAX_LOG_BYTES) {
-        if !*warned() {
-            *warned() = true;
-            debug_line(&format!("vader: persistent boot log unavailable: {err}"));
+    match esp::append_file(LOG_PATH, &file_line, MAX_LOG_BYTES) {
+        Ok(()) => *write_error_slot() = false,
+        Err(err) => {
+            *write_error_slot() = true;
+            if !*warned() {
+                *warned() = true;
+                debug_line(&format!("vader: persistent boot log unavailable: {err}"));
+            }
         }
     }
 }
