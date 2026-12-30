@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 
 use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams, ScopedProtocol};
 use uefi::fs::{FileSystem, PathBuf};
+use uefi::proto::loaded_image::LoadedImage;
 use uefi::proto::media::file::{Directory, File, FileAttribute, FileInfo, FileMode, RegularFile};
 use uefi::proto::media::fs::SimpleFileSystem;
 use uefi::{CString16, Handle};
@@ -41,7 +42,50 @@ fn open_shared(handle: Handle) -> Option<ScopedProtocol<SimpleFileSystem>> {
     .ok()
 }
 
+static mut ESP_SOURCE: u8 = 0;
+
+fn source_slot() -> &'static mut u8 {
+    // SAFETY: Vader is single-threaded.
+    unsafe { &mut *core::ptr::addr_of_mut!(ESP_SOURCE) }
+}
+
+/// Where the ESP filesystem handle came from, for diagnostics.
+pub fn source() -> &'static str {
+    match *source_slot() {
+        1 => "boot device",
+        2 => "handle scan",
+        _ => "unavailable",
+    }
+}
+
+/// Handle of the device Vader was loaded from. Firmware always provides this
+/// even when its FAT driver does not let us discover it by scanning for files.
+fn boot_device_handle() -> Option<Handle> {
+    let image = boot::image_handle();
+    // SAFETY: the shared open only reads the loaded-image device handle and is
+    // released before returning.
+    let loaded = unsafe {
+        boot::open_protocol::<LoadedImage>(
+            OpenProtocolParams {
+                handle: image,
+                agent: image,
+                controller: None,
+            },
+            OpenProtocolAttributes::GetProtocol,
+        )
+    }
+    .ok()?;
+    loaded.device()
+}
+
 fn find_esp_handle() -> Option<Handle> {
+    if let Some(handle) = boot_device_handle() {
+        if open_shared(handle).is_some() {
+            *source_slot() = 1;
+            return Some(handle);
+        }
+    }
+
     let handles = boot::find_handles::<SimpleFileSystem>().ok()?;
     for handle in handles {
         let Some(proto) = open_shared(handle) else {
@@ -53,10 +97,12 @@ fn find_esp_handle() -> Option<Handle> {
                 continue;
             };
             if fs.try_exists(&path).unwrap_or(false) {
+                *source_slot() = 2;
                 return Some(handle);
             }
         }
     }
+    *source_slot() = 0;
     None
 }
 

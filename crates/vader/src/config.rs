@@ -16,13 +16,13 @@ pub struct LoadInfo {
     pub found: bool,
     pub applied: usize,
     pub warnings: usize,
-    pub read_error: bool,
+    pub read_error: Option<String>,
 }
 
 impl LoadInfo {
     pub fn summary(&self) -> String {
-        if self.read_error {
-            return String::from("vader.cfg unreadable (ESP access error)");
+        if let Some(err) = &self.read_error {
+            return format!("vader.cfg unreadable ({err})");
         }
         if !self.found {
             return String::from("default theme (vader.cfg not found)");
@@ -52,7 +52,7 @@ pub fn load() -> (Theme, LoadInfo) {
                 found: false,
                 applied: 0,
                 warnings: 0,
-                read_error: false,
+                read_error: None,
             };
             log::line("config: vader.cfg not found, using the default theme");
             return (base, info);
@@ -62,7 +62,7 @@ pub fn load() -> (Theme, LoadInfo) {
                 found: false,
                 applied: 0,
                 warnings: 0,
-                read_error: true,
+                read_error: Some(err.clone()),
             };
             log::line(&format!(
                 "config: cannot read vader.cfg ({err}); using the default theme"
@@ -81,7 +81,7 @@ pub fn load() -> (Theme, LoadInfo) {
                     found: true,
                     applied: 0,
                     warnings: 1,
-                    read_error: false,
+                    read_error: None,
                 },
             );
         }
@@ -94,7 +94,7 @@ pub fn load() -> (Theme, LoadInfo) {
         found: true,
         applied: parsed.applied,
         warnings: parsed.warnings.len(),
-        read_error: false,
+        read_error: None,
     };
     log::line(&format!(
         "config: vader.cfg loaded ({} setting(s), {} warning(s), font_scale {:.2})",

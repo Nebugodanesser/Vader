@@ -99,7 +99,8 @@ fn build_diagnostics(
         ),
         format!("Theme    : {}", theme_status.summary()),
         format!(
-            "ESP      : BOOTX64.EFI {}, helper {}, winpe.cfg {}",
+            "ESP      : {}; BOOTX64.EFI {}, helper {}, winpe.cfg {}",
+            esp::source(),
             present_word(esp::exists(ESP_BOOT_LOADER)),
             present_word(esp::exists(ESP_WINPE_HELPER)),
             present_word(esp::exists(ESP_WINPE_CONFIG))
