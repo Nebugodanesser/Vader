@@ -190,6 +190,10 @@ the current session's boot log. Scroll with Up/Down, PageUp/PageDown or
 Home/End; Enter, Esc or `D` returns to the picker. Press `I` (`ш`) to open the
 small input diagnostics notice with pointer counts and cursor position.
 
+![Vader diagnostics screen showing status and boot log at 1024x768](docs/screenshots/diagnostics.png)
+
+*Diagnostics screen (`D`) with the current session boot log at 1024x768.*
+
 Each log line is timestamped with the firmware clock and appended to
 `EFI/VADER/vader.log` on the ESP, and is also mirrored to QEMU's debug console
 (port `0xe9`, captured in `debugcon.log` by `tools/qemu.py`). The persistent
