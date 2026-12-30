@@ -73,6 +73,10 @@ fn main() -> ExitCode {
     let ctx = ProfileContext {
         ntfs_uuid: &uuid,
         dm_table: &table,
+        iso_name: std::path::Path::new(&path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("image.iso"),
     };
     match profile::plan(&mut iso, &ctx) {
         Ok(plan) => {

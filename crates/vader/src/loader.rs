@@ -115,6 +115,7 @@ fn family_name(family: profile::Family) -> &'static str {
         profile::Family::DracutLive => "dracut-live",
         profile::Family::Anaconda => "anaconda",
         profile::Family::Debian => "debian",
+        profile::Family::Proxmox => "proxmox",
     }
 }
 
@@ -178,6 +179,7 @@ fn boot_iso_inner(iso: &FoundIso) -> Result<(), String> {
     let context = ProfileContext {
         ntfs_uuid: &uuid,
         dm_table: &table,
+        iso_name: &iso.name,
     };
     let plan = profile::plan(&mut image, &context)
         .map_err(|err| format!("Cannot boot this ISO: {err:?}"))?;

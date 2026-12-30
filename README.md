@@ -26,7 +26,8 @@ or external bootloader.
   [Diagnostics and boot log](#diagnostics-and-boot-log)).
 - **Linux boot** by loading the kernel from the ISO, exposing the ISO's NTFS
   extents through device-mapper, and appending distro-specific setup files to
-  the initrd.
+  the initrd. Proxmox VE images use an injected `rdinit` wrapper that attaches
+  the ISO to a loop device through the initrd's `ntfs3` driver.
 - **Windows boot** by exposing the ISO as a virtual read-only El Torito
   CD-ROM, plus a pure-Rust WinPE helper that mounts the original ISO inside
   Windows Setup so `install.wim` / `install.esd` is visible to the installer.
@@ -43,6 +44,7 @@ A booted example:
 | Fedora live (dracut) | Fedora Workstation Live 45-1.4 |
 | CentOS Stream installer (anaconda) | CentOS Stream 9, CentOS Stream 10 |
 | Debian installer | Debian 12.0.0 netinst, 13.8.0 netinst |
+| Proxmox VE installer | Proxmox VE 9.3-1 |
 | Windows (virtual CD-ROM + WinPE helper) | Windows 8.1, Windows 10 22H2, Windows 11 |
 
 ## Requirements
@@ -259,6 +261,11 @@ python3 tools/qemu.py stop
   initrd through `EFI_LOAD_FILE2_PROTOCOL`, and starts the kernel with an
   injected `newc` cpio archive. Profiles cover casper live images, Fedora
   dracut live images, Anaconda installer media, and the Debian installer.
+  Proxmox VE's initrd has no `dmsetup`, so Vader instead boots it with
+  `rdinit=/vader-init`: the wrapper mounts the NTFS volume read-only using the
+  initrd's `ntfs3` (or `ntfs`) module, attaches the selected ISO to
+  `/dev/loop0`, adds loop devices to Proxmox's own ISO scan, and executes the
+  original `/init`.
 - **Windows boot** (`crates/vader/src/win.rs`, `vader-winpe`): Vader exposes
   the ISO as a virtual SATA CD-ROM (`BlockIO` + `DiskIO`), lets the firmware
   create the El Torito filesystem, substitutes the ISO's
@@ -290,6 +297,10 @@ python3 tools/qemu.py stop
   (ISO mounting through these APIs requires Windows 8 or newer).
 - Linux support is profile-based; an ISO without a supported kernel/initrd
   layout is reported as unsupported rather than booted generically.
+- The Proxmox VE profile requires an initrd that ships the `ntfs3` or `ntfs`
+  kernel module (verified with Proxmox VE 9.3-1). With QEMU's `cirrus` VGA,
+  Proxmox's graphical installer can fail in Xorg (`ScreenInit failed`); use
+  QEMU's default `std` VGA for Proxmox testing.
 
 ## Workspace
 
