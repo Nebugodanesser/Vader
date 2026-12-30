@@ -183,14 +183,28 @@ fn read_boot_sector(device: &mut UefiBlockDevice) -> Option<[u8; 512]> {
     Some(sector)
 }
 
+/// Summary of storage discovery together with the discovered ISO files.
+#[derive(Clone, Debug, Default)]
+pub struct Discovery {
+    /// Root `\*.iso` files found on all NTFS volumes.
+    pub isos: Vec<FoundIso>,
+    /// Number of `BlockIO` handles inspected.
+    pub block_devices: usize,
+    /// Number of volumes with a valid NTFS boot sector.
+    pub ntfs_volumes: usize,
+    /// True when an `Autounattend.xml` file exists on an NTFS volume root.
+    pub has_autounattend: bool,
+}
+
 /// Scan every `BlockIO` handle for NTFS volumes and collect root `\*.iso` files.
 ///
-/// The returned list is sorted case-insensitively by file name.
-pub fn discover_isos() -> Vec<FoundIso> {
-    let mut found = Vec::new();
+/// The ISO list is sorted case-insensitively by file name.
+pub fn discover() -> Discovery {
+    let mut discovery = Discovery::default();
     let Ok(handles) = boot::find_handles::<BlockIO>() else {
-        return found;
+        return discovery;
     };
+    discovery.block_devices = handles.len();
 
     for handle in handles {
         let Some(mut device) = UefiBlockDevice::open(handle) else {
@@ -202,6 +216,7 @@ pub fn discover_isos() -> Vec<FoundIso> {
         if !is_ntfs_boot_sector(&sector) {
             continue;
         }
+        discovery.ntfs_volumes += 1;
         let Ok(mut ntfs) = Ntfs::open(device) else {
             continue;
         };
@@ -209,10 +224,13 @@ pub fn discover_isos() -> Vec<FoundIso> {
             continue;
         };
         for entry in entries {
+            if !entry.is_dir && entry.name.eq_ignore_ascii_case("Autounattend.xml") {
+                discovery.has_autounattend = true;
+            }
             if entry.is_dir || !is_iso_file_name(&entry.name) {
                 continue;
             }
-            found.push(FoundIso {
+            discovery.isos.push(FoundIso {
                 volume: handle,
                 record: entry.record,
                 name: entry.name,
@@ -221,10 +239,10 @@ pub fn discover_isos() -> Vec<FoundIso> {
         }
     }
 
-    found.sort_by(|a, b| {
+    discovery.isos.sort_by(|a, b| {
         let a_lower = a.name.to_ascii_lowercase();
         let b_lower = b.name.to_ascii_lowercase();
         a_lower.cmp(&b_lower).then_with(|| a.name.cmp(&b.name))
     });
-    found
+    discovery
 }

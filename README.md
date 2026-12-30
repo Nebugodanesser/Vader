@@ -18,7 +18,12 @@ or external bootloader.
   larger than 4 GiB.
 - **Full-screen graphical picker** at the highest GOP resolution: JetBrains
   Mono, black background, white text, cyan hover/selection, keyboard and mouse
-  support, scrolling, and flavor badges.
+  support, scrolling, and flavor badges. Colors and font scale can be changed
+  with an optional `vader.cfg` on the ESP (see [Theming](#theming)).
+- **Diagnostics and boot log** (`D`): firmware, display, pointer, storage and
+  configuration status plus the current session log, with every line also
+  appended to `EFI/VADER/vader.log` on the ESP (see
+  [Diagnostics and boot log](#diagnostics-and-boot-log)).
 - **Linux boot** by loading the kernel from the ISO, exposing the ISO's NTFS
   extents through device-mapper, and appending distro-specific setup files to
   the initrd.
@@ -99,8 +104,10 @@ sudo apt install gcc-mingw-w64-x86-64 parted dosfstools ntfs-3g \
 ```text
 /dev/sdX
 ├── p1  FAT32  VADERESP  (ESP)
-│   └── EFI/BOOT/BOOTX64.EFI, EFI/VADER/winpe.cfg,
-│       EFI/VADER/vader-winpe.exe
+│   └── EFI/BOOT/BOOTX64.EFI
+│       EFI/VADER/vader-winpe.exe, EFI/VADER/winpe.cfg
+│       EFI/VADER/vader.cfg     (optional theme configuration)
+│       EFI/VADER/vader.log     (created by Vader: persistent boot log)
 └── p2  NTFS   VADER     (data partition)
     ├── *.iso            (ISO files in the root)
     └── Autounattend.xml
@@ -110,6 +117,88 @@ The ISO files are never rewritten. `Autounattend.xml` stays on the NTFS
 partition because Windows Setup only auto-discovers it at the root of the boot
 media. It locates the ESP by volume GUID with `mountvol` and runs the helper
 from `EFI/VADER/vader-winpe.exe`.
+
+## Theming
+
+Vader reads its colors and font scale from `EFI/VADER/vader.cfg` on the ESP.
+The file is optional; without it the default black/white/cyan theme is used.
+The format is INI-like: an optional `[theme]` section, one `key = value`
+assignment per line, and full-line comments starting with `#` or `;`. Colors
+are written as `#RRGGBB` or `#RRGGBBAA` (alpha `00`–`FF`; `0x` is also
+accepted). `font_scale` multiplies every font size and accepts values from
+`0.5` to `2.0` (default `1.0`); margins, padding and corner radii still follow
+the screen resolution.
+
+Invalid values and unknown keys are ignored with a warning while the
+remaining valid settings still apply. Warnings are written to `vader.log` and
+listed on the diagnostics screen.
+
+Monochrome example — white background and panel, black text, black selection
+with white text, and a black Boot button with white text:
+
+```ini
+# Monochrome Vader theme
+[theme]
+background = #FFFFFF
+panel = #FFFFFF
+panel_border = #000000
+text = #000000
+text_muted = #444444
+text_dim = #666666
+accent = #000000
+accent_bright = #000000
+accent_pressed = #333333
+selection_bg = #000000
+selection_text = #FFFFFF
+hover_bg = #E6E6E6
+on_accent = #FFFFFF
+badge_border = #00000066
+badge_text = #000000
+scroll_track = #00000022
+scroll_thumb = #000000
+font_scale = 1.0
+```
+
+![Vader picker with the monochrome theme at 1024x768](docs/screenshots/picker-monochrome.png)
+
+*The monochrome configuration above rendered at 1024x768.*
+
+| Key | Effect |
+| --- | --- |
+| `background` | Full-screen backdrop. |
+| `panel`, `panel_border` | Panel fill and rounded outline. |
+| `text`, `text_muted`, `text_dim` | Primary, secondary and low-emphasis text. |
+| `accent`, `accent_bright`, `accent_pressed` | Hover text/outline, brand accent, active scrollbar thumb, pressed button and flavor badge fill. |
+| `selection_bg` | Selected row fill. |
+| `selection_text`, `selection_secondary` | Selected row file name/index and size text. When `selection_text` is set without `selection_secondary`, both use the same color. |
+| `hover_bg` | Hovered row fill. |
+| `on_accent` | Text on flavor badges and the Boot button. |
+| `scroll_track`, `scroll_thumb` | Scrollbar track and inactive thumb. |
+| `divider`, `badge_border`, `badge_text` | Accepted for completeness; the current UI has no divider lines or neutral badges. |
+| `font_scale` | Global font-size multiplier (`0.5`–`2.0`). |
+
+If `vader.cfg` is absent, Vader logs that it is using the default theme. The
+optional settings are parsed at startup on every boot.
+
+## Diagnostics and boot log
+
+Press `D` (or `д` on a Russian keyboard layout) at the picker or on a
+boot-failure notice to open the diagnostics screen. It shows the firmware
+vendor and revision, display resolution, pointer counts, storage discovery
+totals, `Autounattend.xml` status, loaded theme status, ESP file presence and
+the current session's boot log. Scroll with Up/Down, PageUp/PageDown or
+Home/End; Enter, Esc or `D` returns to the picker. Press `I` (`ш`) to open the
+small input diagnostics notice with pointer counts and cursor position.
+
+Each log line is timestamped with the firmware clock and appended to
+`EFI/VADER/vader.log` on the ESP, and is also mirrored to QEMU's debug console
+(port `0xe9`, captured in `debugcon.log` by `tools/qemu.py`). The persistent
+file is capped at 32 KiB: when it overflows, the oldest complete lines are
+discarded first. Startup logs firmware, display, input, storage discovery,
+theme configuration and configuration warnings. A boot logs the selected ISO,
+NTFS volume and extents, ISO filesystem features, detected boot profile or
+Windows path, virtual-CD and WinPE stages, kernel/initrd loading, and the
+final firmware load/start steps or the failure message shown in the UI.
 
 ## QEMU/OVMF testing
 
@@ -230,6 +319,8 @@ Render a host preview of the picker without booting a VM:
 ```bash
 cargo run -p vader-ui-sim -- \
   --iso-dir ~/Downloads --width 1920 --height 1080 --out preview.png
+cargo run -p vader-ui-sim -- \
+  --config esp/EFI/VADER/vader.cfg --width 1024 --height 768 --out preview.png
 ```
 
 `cargo test` runs the host-testable workspace crates; the `vader` UEFI binary

@@ -8,11 +8,13 @@
 extern crate alloc;
 
 pub mod color;
+pub mod config;
 pub mod geometry;
 pub mod input;
 pub mod theme;
 
 pub use color::Color;
+pub use config::{parse_theme_config, ThemeConfigResult};
 pub use geometry::{Point, Rect, Size};
 pub use input::{Key, PointerButton, UiEvent};
 pub use theme::{Theme, UiMetrics};

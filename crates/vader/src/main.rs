@@ -10,6 +10,7 @@ extern crate alloc;
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 use core::time::Duration;
 
@@ -17,17 +18,24 @@ use uefi::boot::{self, EventType, TimerTrigger, Tpl};
 use uefi::prelude::*;
 use uefi::runtime::{self, ResetType};
 use vader_ui::{
-    detect_flavor, render_notice, Canvas, IsoEntry, IsoFlavor, Notice, Picker, PickerAction,
+    detect_flavor, render_notice, Canvas, DiagnosticsAction, DiagnosticsView, IsoEntry, IsoFlavor,
+    Notice, Picker, PickerAction,
 };
 use vader_ui_core::{Key, Size, Theme, UiEvent};
 use vader_ui_text::TextEngine;
 use vader_ui_uefi::{GopRenderer, InputDevices};
 
+mod config;
+mod esp;
 mod loader;
+mod log;
 mod volume;
 mod win;
 
 const JETBRAINS_MONO: &[u8] = include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf");
+const ESP_BOOT_LOADER: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
+const ESP_WINPE_HELPER: &str = "\\EFI\\VADER\\vader-winpe.exe";
+const ESP_WINPE_CONFIG: &str = "\\EFI\\VADER\\winpe.cfg";
 
 /// Owned strings for a full-screen notice panel.
 struct NoticeData {
@@ -58,6 +66,53 @@ fn paint_notice(
     );
 }
 
+fn present_word(present: bool) -> &'static str {
+    if present {
+        "present"
+    } else {
+        "missing"
+    }
+}
+
+fn build_diagnostics(
+    size: Size,
+    input: &InputDevices,
+    discovery: &volume::Discovery,
+    theme_status: &config::LoadInfo,
+) -> DiagnosticsView {
+    let (relative, absolute) = input.pointer_counts();
+    let vendor = uefi::system::firmware_vendor();
+    let revision = uefi::system::firmware_revision();
+    let summary = vec![
+        format!("Firmware : {vendor} (rev 0x{revision:08X})"),
+        format!("Display  : {}x{}", size.width, size.height),
+        format!("Pointers : {relative} relative, {absolute} absolute"),
+        format!(
+            "Storage  : {} BlockIO, {} NTFS, {} ISO",
+            discovery.block_devices,
+            discovery.ntfs_volumes,
+            discovery.isos.len()
+        ),
+        format!(
+            "Windows  : Autounattend.xml {}",
+            present_word(discovery.has_autounattend)
+        ),
+        format!("Theme    : {}", theme_status.summary()),
+        format!(
+            "ESP      : BOOTX64.EFI {}, helper {}, winpe.cfg {}",
+            present_word(esp::exists(ESP_BOOT_LOADER)),
+            present_word(esp::exists(ESP_WINPE_HELPER)),
+            present_word(esp::exists(ESP_WINPE_CONFIG))
+        ),
+        format!(
+            "Files    : vader.cfg {}, vader.log {}",
+            present_word(esp::exists(config::CONFIG_PATH)),
+            present_word(esp::exists(log::LOG_PATH))
+        ),
+    ];
+    DiagnosticsView::new(summary, log::session_lines())
+}
+
 #[entry]
 fn main() -> Status {
     if let Err(err) = uefi::helpers::init() {
@@ -71,19 +126,28 @@ fn main() -> Status {
 }
 
 fn run() -> uefi::Result<()> {
+    log::line("Vader starting");
+    let vendor = uefi::system::firmware_vendor();
+    let revision = uefi::system::firmware_revision();
+    log::line(&format!("firmware: {vendor} (rev 0x{revision:08X})"));
+    let (theme, theme_status) = config::load();
+    log::line(&format!("theme: font_scale {:.2}", theme.font_scale));
+
     let mut renderer = match GopRenderer::new() {
         Ok(r) => r,
         Err(err) => {
+            log::line(&format!("display: no usable graphics output: {err:?}"));
             uefi::println!("Vader: no usable graphics output: {err:?}");
             return Err(uefi::Status::UNSUPPORTED.into());
         }
     };
     let size: Size = renderer.size();
-    let theme = Theme::vader();
+    log::line(&format!("display: {}x{}", size.width, size.height));
 
     let mut text = match TextEngine::new(JETBRAINS_MONO) {
         Ok(t) => t,
         Err(_) => {
+            log::line("font: embedded JetBrains Mono failed to parse");
             uefi::println!("Vader: embedded JetBrains Mono font failed to parse");
             return Err(uefi::Status::LOAD_ERROR.into());
         }
@@ -92,14 +156,34 @@ fn run() -> uefi::Result<()> {
     let mut input = match InputDevices::new(size) {
         Ok(i) => i,
         Err(_) => {
+            log::line("input: keyboard input protocol is unavailable");
             uefi::println!("Vader: keyboard input protocol is unavailable");
             return Err(uefi::Status::DEVICE_ERROR.into());
         }
     };
 
+    let (relative_pointers, absolute_pointers) = input.pointer_counts();
+    log::line(&format!(
+        "input: {relative_pointers} relative, {absolute_pointers} absolute pointer(s)"
+    ));
+    log::debug_line(&format!(
+        "vader: pointer devices: {relative_pointers} relative, {absolute_pointers} absolute"
+    ));
+
     // Keep the catalog so the boot engine can map a picker index back to the
     // NTFS volume and MFT record of the selected ISO.
-    let catalog = volume::discover_isos();
+    let discovery = volume::discover();
+    log::line(&format!(
+        "storage: {} BlockIO handle(s), {} NTFS volume(s), {} ISO image(s)",
+        discovery.block_devices,
+        discovery.ntfs_volumes,
+        discovery.isos.len()
+    ));
+    log::line(&format!(
+        "storage: Autounattend.xml {}",
+        present_word(discovery.has_autounattend)
+    ));
+    let catalog = &discovery.isos;
     let entries = catalog
         .iter()
         .map(|iso| IsoEntry::new(iso.name.clone(), iso.size))
@@ -107,10 +191,6 @@ fn run() -> uefi::Result<()> {
     let mut picker = Picker::new(entries);
     let mut canvas = Canvas::new(size);
 
-    let (relative_pointers, absolute_pointers) = input.pointer_counts();
-    win::debug_line(&format!(
-        "vader: pointer devices: {relative_pointers} relative, {absolute_pointers} absolute"
-    ));
     // Make the software cursor visible from the start when firmware exposes
     // at least one pointer protocol. Without this the picker only receives
     // its first PointerMove after the mouse is moved.
@@ -134,18 +214,20 @@ fn run() -> uefi::Result<()> {
     boot::set_timer(&timer, TimerTrigger::Periodic(Duration::from_millis(16)))?;
 
     let mut notice: Option<NoticeData> = None;
+    let mut diagnostics: Option<DiagnosticsView> = None;
     let mut now_ms: u64 = 0;
     let mut dirty = true;
+    log::line("ui: picker ready");
 
     loop {
         let mut events = Vec::new();
         input.poll(&mut events);
         for e in &events {
             if let UiEvent::PointerMove { x, y } = e {
-                win::debug_line(&format!("vader: pointer move {x},{y}"));
+                log::debug_line(&format!("vader: pointer move {x},{y}"));
             }
             if let UiEvent::PointerButton { pressed, x, y, .. } = e {
-                win::debug_line(&format!("vader: pointer button {pressed} {x},{y}"));
+                log::debug_line(&format!("vader: pointer button {pressed} {x},{y}"));
             }
         }
         if !events.is_empty() {
@@ -153,9 +235,25 @@ fn run() -> uefi::Result<()> {
         }
 
         for event in events {
+            if let Some(view) = diagnostics.as_mut() {
+                if view.handle_event(event, size, &theme, &text) == DiagnosticsAction::Close {
+                    diagnostics = None;
+                }
+                dirty = true;
+                continue;
+            }
             if notice.is_some() {
-                if let UiEvent::Key(Key::Enter) | UiEvent::Key(Key::Escape) = event {
-                    notice = None;
+                match event {
+                    UiEvent::Key(Key::Enter) | UiEvent::Key(Key::Escape) => {
+                        notice = None;
+                        dirty = true;
+                    }
+                    UiEvent::Key(Key::Character(ch)) if matches!(ch, 'd' | 'D' | 'в' | 'В') => {
+                        diagnostics =
+                            Some(build_diagnostics(size, &input, &discovery, &theme_status));
+                        dirty = true;
+                    }
+                    _ => {}
                 }
                 continue;
             }
@@ -174,6 +272,11 @@ fn run() -> uefi::Result<()> {
                         detail,
                         hint: String::from("Enter  Back"),
                     });
+                    dirty = true;
+                    continue;
+                }
+                if matches!(ch, 'd' | 'D' | 'в' | 'В') {
+                    diagnostics = Some(build_diagnostics(size, &input, &discovery, &theme_status));
                     dirty = true;
                     continue;
                 }
@@ -202,20 +305,23 @@ fn run() -> uefi::Result<()> {
                                 title: String::from("Boot failed"),
                                 body: iso.name.clone(),
                                 detail: message,
-                                hint: String::from("Enter  Back"),
+                                hint: String::from("Enter  Back    D  Diagnostics"),
                             });
                             dirty = true;
                         }
                     }
                 }
                 PickerAction::Reboot => {
+                    log::line("ui: reboot requested");
                     runtime::reset(ResetType::COLD, Status::SUCCESS, None);
                 }
             }
         }
 
         if dirty {
-            if let Some(data) = &notice {
+            if let Some(view) = &diagnostics {
+                view.render(&mut canvas, size, &theme, &mut text);
+            } else if let Some(data) = &notice {
                 paint_notice(&mut canvas, size, &theme, &mut text, data);
             } else {
                 picker.render(&mut canvas, size, &theme, &mut text);

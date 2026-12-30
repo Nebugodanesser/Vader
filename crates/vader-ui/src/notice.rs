@@ -25,7 +25,7 @@ pub fn render_notice(
     text: &mut TextEngine,
     notice: &Notice<'_>,
 ) {
-    let m = UiMetrics::for_screen(screen);
+    let m = UiMetrics::for_theme(screen, theme);
     canvas.reset_clip();
     canvas.fill(theme.background);
 

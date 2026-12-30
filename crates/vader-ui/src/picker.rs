@@ -8,7 +8,7 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use vader_ui_core::{Color, Key, Point, PointerButton, Rect, Size, Theme, UiEvent, UiMetrics};
+use vader_ui_core::{Key, Point, PointerButton, Rect, Size, Theme, UiEvent, UiMetrics};
 use vader_ui_text::TextEngine;
 
 use crate::canvas::Canvas;
@@ -140,8 +140,8 @@ impl Picker {
     }
 
     /// Compute the widget geometry for the current screen size.
-    pub fn layout(&self, screen: Size, _theme: &Theme, text: &TextEngine) -> PickerLayout {
-        let m = UiMetrics::for_screen(screen);
+    pub fn layout(&self, screen: Size, theme: &Theme, text: &TextEngine) -> PickerLayout {
+        let m = UiMetrics::for_theme(screen, theme);
         let panel = Rect::new(
             m.margin,
             m.margin,
@@ -578,12 +578,16 @@ impl Picker {
                     );
                 }
 
-                let primary = if selected || hovered {
+                let primary = if selected {
+                    theme.selection_text
+                } else if hovered {
                     theme.accent
                 } else {
                     theme.text
                 };
-                let index_color = if selected || hovered {
+                let index_color = if selected {
+                    theme.selection_text
+                } else if hovered {
                     theme.accent
                 } else {
                     theme.text_dim
@@ -610,7 +614,7 @@ impl Picker {
                 };
                 let size_x = row.right() - m.scaled(18.0) - scroll_inset - size_w;
                 let size_color = if selected {
-                    theme.text
+                    theme.selection_secondary
                 } else {
                     theme.text_muted
                 };
@@ -684,7 +688,7 @@ impl Picker {
                     if active {
                         theme.accent_bright
                     } else {
-                        theme.accent
+                        theme.scroll_thumb
                     },
                 );
             }
@@ -722,7 +726,7 @@ impl Picker {
         let boot_color = if enabled {
             theme.on_accent
         } else {
-            Color::rgba(255, 255, 255, 110)
+            theme.text.with_alpha(110)
         };
         canvas.draw_text_centered_y(text, boot_x, boot_center_y, "Boot", m.body_px, boot_color);
 

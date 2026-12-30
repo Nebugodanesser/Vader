@@ -29,6 +29,7 @@ use uefi_raw::protocol::disk::DiskIoProtocol;
 use uefi_raw::Boolean;
 use vader_iso::ReadAt;
 
+use crate::log::line;
 use crate::volume::IsoSource;
 
 /// Logical block size of the virtual CD-ROM.
@@ -57,22 +58,6 @@ const DEVICE_PATH_PREFIX: [u8; 28] = [
 const WINDOWS_BOOT_LOADER: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
 /// Configuration file on the ESP read by the WinPE helper.
 const WINPE_CONFIG_PATH: &str = "\\EFI\\VADER\\winpe.cfg";
-
-/// Write one byte to QEMU's debug console (port 0xe9) for early diagnostics.
-pub fn debug_byte(byte: u8) {
-    // SAFETY: port I/O is available to UEFI applications on x86_64.
-    unsafe {
-        core::arch::asm!("out dx, al", in("dx") 0xe9u16, in("al") byte, options(nomem, nostack));
-    }
-}
-
-/// Write a debug line to QEMU's debug console.
-pub fn debug_line(line: &str) {
-    for byte in line.bytes() {
-        debug_byte(byte);
-    }
-    debug_byte(b'\n');
-}
 
 /// A byte range replaced by custom data while serving the ISO image.
 #[derive(Clone)]
@@ -343,7 +328,7 @@ fn install_virtual_cd(
     }
 
     if let Err(err) = boot::connect_controller(handle, &[], None, true) {
-        debug_line(&format!("vader: ConnectController: {err:?}"));
+        line(&format!("win: ConnectController: {err:?}"));
     }
     Ok(VirtualCdHandle { context, handle })
 }
@@ -526,25 +511,8 @@ fn build_file_path(device_path: &[u8], file: &str) -> Result<Vec<u8>, String> {
 
 /// Store the selected ISO file name on the ESP for the WinPE helper.
 fn write_winpe_config(iso_name: &str) -> Result<(), String> {
-    let path = CString16::try_from(WINPE_CONFIG_PATH)
-        .map_err(|_| String::from("Invalid WinPE configuration path"))?;
-    let path = PathBuf::from(path);
-    let handles = boot::find_handles::<SimpleFileSystem>()
-        .map_err(|err| format!("Cannot enumerate filesystems: {err:?}"))?;
-    for handle in handles {
-        let Ok(proto) = boot::open_protocol_exclusive::<SimpleFileSystem>(handle) else {
-            continue;
-        };
-        let mut fs = FileSystem::new(proto);
-        if !fs.try_exists(&path).unwrap_or(false) {
-            continue;
-        }
-        let content = format!("{iso_name}\n");
-        fs.write(&path, content.as_bytes())
-            .map_err(|err| format!("Cannot write {WINPE_CONFIG_PATH} on the ESP: {err:?}"))?;
-        return Ok(());
-    }
-    Err(format!("{WINPE_CONFIG_PATH} is missing from the ESP"))
+    let content = format!("{iso_name}\n");
+    crate::esp::write_file(WINPE_CONFIG_PATH, content.as_bytes())
 }
 
 /// Boot a Windows ISO from a virtual read-only CD-ROM.
@@ -555,11 +523,28 @@ pub fn boot_windows(
     iso_name: &str,
     patches: Vec<OverlayPatch>,
 ) -> Result<(), String> {
+    let source_bytes = source.size();
+    let patch_count = patches.len();
+    line(&format!(
+        "win: preparing virtual CD for {iso_name} ({source_bytes} bytes, {patch_count} patch(es))"
+    ));
     write_winpe_config(iso_name)?;
+    line(&format!("winpe: wrote {iso_name} to {WINPE_CONFIG_PATH}"));
     let cd = install_virtual_cd(source, patches)?;
+    line("win: virtual CD installed");
     let mut fs = find_boot_filesystem(&cd)?;
+    line(&format!(
+        "win: boot filesystem ready (loader {}, eltorito LBA {:?}, {} outer handle(s))",
+        fs.loader,
+        fs.eltorito_start_lba,
+        fs.outer_handles.len()
+    ));
     if let Some(start_lba) = fs.eltorito_start_lba {
         if let Some(image) = read_noprompt_image(&fs.outer_handles) {
+            let image_len = image.len();
+            line(&format!(
+                "win: applying efisys_noprompt.bin ({image_len} bytes) at LBA {start_lba}"
+            ));
             cd.add_patch(start_lba * BLOCK_SIZE, image);
             // Reconnect the controller so the firmware's El Torito and FAT
             // drivers reread the replaced boot image and drop cached sectors.
@@ -567,7 +552,14 @@ pub fn boot_windows(
             if let Err(err) = boot::connect_controller(cd.handle, &[], None, true) {
                 return Err(format!("Cannot mount the virtual CD-ROM: {err:?}"));
             }
+            line("win: virtual CD reconnected after noprompt patch");
             fs = find_boot_filesystem(&cd)?;
+            line(&format!(
+                "win: boot filesystem reloaded (loader {})",
+                fs.loader
+            ));
+        } else {
+            line("win: efisys_noprompt.bin not found, keeping default boot image");
         }
     }
     let full_path = build_file_path(&fs.path, fs.loader)?;
@@ -575,6 +567,7 @@ pub fn boot_windows(
         .as_slice()
         .try_into()
         .map_err(|_| String::from("Invalid Windows boot device path"))?;
+    line(&format!("win: loading Windows boot loader {}", fs.loader));
 
     let image = boot::load_image(
         boot::image_handle(),
@@ -584,6 +577,7 @@ pub fn boot_windows(
         },
     )
     .map_err(|err| format!("Firmware rejected the Windows boot loader: {err:?}"))?;
+    line("win: starting Windows boot loader");
     match boot::start_image(image) {
         Ok(()) => Err(String::from("Windows boot loader returned without booting")),
         Err(err) => {

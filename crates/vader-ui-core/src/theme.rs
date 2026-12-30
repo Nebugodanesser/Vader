@@ -26,6 +26,10 @@ pub struct Theme {
     pub accent_pressed: Color,
     /// Fill of a selected row.
     pub selection_bg: Color,
+    /// Primary text (file name and index) on a selected row.
+    pub selection_text: Color,
+    /// Secondary text (file size) on a selected row.
+    pub selection_secondary: Color,
     /// Fill of a hovered row.
     pub hover_bg: Color,
     /// Subtle divider lines.
@@ -40,6 +44,8 @@ pub struct Theme {
     pub scroll_track: Color,
     /// Scrollbar thumb.
     pub scroll_thumb: Color,
+    /// Multiplier applied to all font sizes (default `1.0`).
+    pub font_scale: f32,
 }
 
 impl Theme {
@@ -56,13 +62,16 @@ impl Theme {
             accent_bright: Color::hex(0x6BE7FF),
             accent_pressed: Color::hex(0x00A6C8),
             selection_bg: Color::rgba(0, 213, 255, 30),
+            selection_text: Color::hex(0x00D5FF),
+            selection_secondary: Color::hex(0xFFFFFF),
             hover_bg: Color::rgba(0, 213, 255, 16),
             divider: Color::rgba(255, 255, 255, 22),
             on_accent: Color::hex(0x031015),
             badge_border: Color::rgba(255, 255, 255, 54),
             badge_text: Color::rgba(255, 255, 255, 170),
             scroll_track: Color::rgba(255, 255, 255, 20),
-            scroll_thumb: Color::rgba(0, 213, 255, 220),
+            scroll_thumb: Color::hex(0x00D5FF),
+            font_scale: 1.0,
         }
     }
 }
@@ -111,10 +120,28 @@ fn clamp_f32(value: f32, lo: f32, hi: f32) -> f32 {
 
 impl UiMetrics {
     pub fn for_screen(size: Size) -> Self {
+        Self::for_screen_scaled(size, 1.0)
+    }
+
+    /// Metrics using the font scale configured on `theme`.
+    pub fn for_theme(size: Size, theme: &Theme) -> Self {
+        Self::for_screen_scaled(size, theme.font_scale)
+    }
+
+    /// Metrics for `size` with all typography multiplied by `font_scale`.
+    ///
+    /// Layout margins, padding and corner radii still follow the screen size;
+    /// only font sizes are scaled. A scale of `1.0` produces the default
+    /// metrics.
+    pub fn for_screen_scaled(size: Size, font_scale: f32) -> Self {
         let scale = clamp_f32(size.height as f32 / 1080.0, 0.66, 2.5);
-        let body_px = round_i32(22.0 * scale).max(18) as u32;
-        let small_px = round_i32(clamp_f32(18.0 * scale, 18.0, 40.0)) as u32;
-        let title_px = round_i32(clamp_f32(56.0 * scale, 36.0, 130.0)) as u32;
+        let font = clamp_f32(font_scale, 0.5, 2.0);
+        let base_body = round_i32(22.0 * scale).max(18) as f32;
+        let base_small = round_i32(clamp_f32(18.0 * scale, 18.0, 40.0)) as f32;
+        let base_title = round_i32(clamp_f32(56.0 * scale, 36.0, 130.0)) as f32;
+        let body_px = round_i32(base_body * font).max(12) as u32;
+        let small_px = round_i32(base_small * font).max(11) as u32;
+        let title_px = round_i32(base_title * font).max(24) as u32;
         let margin = round_i32(clamp_f32(42.0 * scale, 20.0, 120.0));
         let pad = round_i32(clamp_f32(34.0 * scale, 18.0, 96.0));
         let radius = round_i32(clamp_f32(26.0 * scale, 14.0, 64.0));
@@ -164,5 +191,25 @@ mod tests {
         assert_eq!(m.small_px, 18);
         assert_eq!(m.title_px, 56);
         assert_eq!(m.margin, 42);
+    }
+
+    #[test]
+    fn theme_font_scale_changes_typography_only() {
+        let size = Size::new(1920, 1080);
+        let base = UiMetrics::for_screen(size);
+        let mut theme = Theme::vader();
+        theme.font_scale = 1.5;
+        let larger = UiMetrics::for_theme(size, &theme);
+        assert_eq!(larger.body_px, 33);
+        assert_eq!(larger.small_px, 27);
+        assert_eq!(larger.title_px, 84);
+        assert_eq!(larger.margin, base.margin);
+        assert_eq!(larger.pad, base.pad);
+
+        theme.font_scale = 0.5;
+        let smaller = UiMetrics::for_theme(size, &theme);
+        assert_eq!(smaller.body_px, 12);
+        assert_eq!(smaller.small_px, 11);
+        assert_eq!(smaller.title_px, 28);
     }
 }

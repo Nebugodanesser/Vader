@@ -3,6 +3,8 @@
 //! Usage:
 //!   vader-ui-sim --iso-dir ~/Downloads --width 1920 --height 1080 \
 //!                --select 0 --hover 2 --out preview.png
+//!   vader-ui-sim --config esp/EFI/VADER/vader.cfg --width 1024 --height 768 \
+//!                --out preview.png
 
 use std::env;
 use std::fs::{self, File};
@@ -11,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use vader_ui::{Canvas, IsoEntry, Picker};
-use vader_ui_core::{Key, Point, Size, Theme, UiEvent};
+use vader_ui_core::{parse_theme_config, Key, Point, Size, Theme, UiEvent};
 use vader_ui_text::TextEngine;
 
 const JETBRAINS_MONO: &[u8] = include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf");
@@ -26,6 +28,7 @@ struct Options {
     pointer: bool,
     hover_button: bool,
     empty: bool,
+    config: Option<PathBuf>,
 }
 
 impl Default for Options {
@@ -40,6 +43,7 @@ impl Default for Options {
             pointer: true,
             hover_button: false,
             empty: false,
+            config: None,
         }
     }
 }
@@ -64,6 +68,7 @@ fn parse_args() -> Result<Options, String> {
             "--height" => opts.height = next("--height")?.parse().map_err(|_| "bad --height")?,
             "--out" => opts.out = PathBuf::from(next("--out")?),
             "--iso-dir" => opts.iso_dir = PathBuf::from(next("--iso-dir")?),
+            "--config" => opts.config = Some(PathBuf::from(next("--config")?)),
             "--select" => {
                 opts.select = match next("--select")?.as_str() {
                     "none" => None,
@@ -142,7 +147,15 @@ fn write_png(path: &Path, canvas: &Canvas) -> Result<(), String> {
 
 fn run(opts: Options) -> Result<(), String> {
     let size = Size::new(opts.width, opts.height);
-    let theme = Theme::vader();
+    let mut theme = Theme::vader();
+    if let Some(path) = &opts.config {
+        let text = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        let parsed = parse_theme_config(&text, theme);
+        theme = parsed.theme;
+        for warning in &parsed.warnings {
+            eprintln!("{}: {warning}", path.display());
+        }
+    }
     let mut text = TextEngine::new(JETBRAINS_MONO).map_err(|e| format!("font: {e:?}"))?;
     let entries = if opts.empty {
         Vec::new()

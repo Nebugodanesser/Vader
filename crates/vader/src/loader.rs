@@ -21,6 +21,7 @@ use vader_boot::profile::{self, InjectedFile, ProfileContext};
 use vader_iso::IsoImage;
 use vader_ntfs::Ntfs;
 
+use crate::log;
 use crate::volume::{FoundIso, IsoSource, UefiBlockDevice};
 use crate::win;
 
@@ -97,12 +98,37 @@ unsafe extern "efiapi" fn load_file2(
 /// Boot the ISO described by `iso` (found on an NTFS volume).
 ///
 /// On success this never returns: the Linux kernel takes over the machine.
-/// Any error is returned as a short message for the picker to display.
+/// Any error is returned as a short message for the picker to display and is
+/// also recorded in the persistent boot log.
 pub fn boot_iso(iso: &FoundIso) -> Result<(), String> {
+    log::line(&format!("boot: selected {} ({} bytes)", iso.name, iso.size));
+    let result = boot_iso_inner(iso);
+    if let Err(err) = &result {
+        log::line(&format!("boot: failed: {err}"));
+    }
+    result
+}
+
+fn family_name(family: profile::Family) -> &'static str {
+    match family {
+        profile::Family::Casper => "casper",
+        profile::Family::DracutLive => "dracut-live",
+        profile::Family::Anaconda => "anaconda",
+        profile::Family::Debian => "debian",
+    }
+}
+
+fn boot_iso_inner(iso: &FoundIso) -> Result<(), String> {
     let device = UefiBlockDevice::open(iso.volume)
         .ok_or_else(|| String::from("The NTFS volume is no longer available"))?;
     let mut ntfs =
         Ntfs::open(device).map_err(|err| format!("Cannot open the NTFS volume: {err:?}"))?;
+    log::line(&format!(
+        "ntfs: volume serial {:016X}, cluster {} bytes, MFT record {} bytes",
+        ntfs.volume_serial(),
+        ntfs.cluster_size(),
+        ntfs.mft_record_size()
+    ));
     let file = ntfs
         .open_file(iso.record)
         .map_err(|err| format!("Cannot open the ISO file: {err:?}"))?;
@@ -121,10 +147,23 @@ pub fn boot_iso(iso: &FoundIso) -> Result<(), String> {
         }
         table.push_str(line);
     }
+    log::line(&format!(
+        "dm: {} NTFS extent(s) -> {} ({} table line(s))",
+        extents.len(),
+        target,
+        table_lines.len()
+    ));
 
     let reader = IsoSource::new(ntfs, file);
     let mut image =
         IsoImage::open(reader).map_err(|err| format!("Cannot read the ISO filesystem: {err:?}"))?;
+    log::line(&format!(
+        "iso: label '{}', RockRidge={}, Joliet={}, UDF={}",
+        image.volume_label(),
+        image.has_rock_ridge(),
+        image.has_joliet(),
+        image.has_udf()
+    ));
 
     // Windows media store their filesystem in UDF and carry only a minimal
     // ISO 9660 descriptor, so Vader's ISO reader sees an empty root for them.
@@ -132,6 +171,7 @@ pub fn boot_iso(iso: &FoundIso) -> Result<(), String> {
     // `/efi/boot/bootx64.efi`, so that file must not be used to detect Windows.
     if image.has_udf() && !image.has_rock_ridge() && !image.has_joliet() {
         let source = image.into_inner();
+        log::line("boot: UDF Windows media detected, using virtual CD-ROM");
         return win::boot_windows(source, &iso.name, Vec::new());
     }
 
@@ -141,6 +181,13 @@ pub fn boot_iso(iso: &FoundIso) -> Result<(), String> {
     };
     let plan = profile::plan(&mut image, &context)
         .map_err(|err| format!("Cannot boot this ISO: {err:?}"))?;
+    log::line(&format!(
+        "profile: {}, kernel {}, initrd {}",
+        family_name(plan.family),
+        plan.kernel,
+        plan.initrd
+    ));
+    log::line(&format!("cmdline: {}", plan.cmdline));
 
     let kernel_entry = image
         .lookup(&plan.kernel)
@@ -157,21 +204,33 @@ pub fn boot_iso(iso: &FoundIso) -> Result<(), String> {
         .read_file(&initrd_entry)
         .map_err(|err| format!("Cannot load the initrd: {err:?}"))?;
     drop(image);
+    log::line(&format!("kernel: loaded {} bytes", kernel.len()));
 
     let entries: Vec<cpio::Entry> = plan.files.iter().map(injected_entry).collect();
     let archive = cpio::build(&entries);
+    let initrd_bytes = initrd.len();
     cpio::append_to_initrd(&mut initrd, &archive);
+    log::line(&format!(
+        "initrd: loaded {initrd_bytes} bytes, appended {} bytes cpio ({} entries)",
+        archive.len(),
+        entries.len()
+    ));
 
     // The initrd must stay alive until the kernel has copied it; leaking the
     // buffer guarantees its address remains valid even across retries.
     let leaked: &'static mut [u8] = Box::leak(initrd.into_boxed_slice());
     INITRD_PTR.store(leaked.as_mut_ptr(), Ordering::SeqCst);
     INITRD_LEN.store(leaked.len(), Ordering::SeqCst);
+    log::line(&format!(
+        "initrd: exposed {} bytes through EFI_LOAD_FILE2",
+        leaked.len()
+    ));
 
     let mut cmdline: Vec<u16> = plan.cmdline.encode_utf16().collect();
     cmdline.push(0);
     let cmdline_size = (cmdline.len() * 2) as u32;
 
+    log::line("firmware: loading Linux kernel image");
     let kernel_handle = boot::load_image(
         boot::image_handle(),
         LoadImageSource::FromBuffer {
@@ -202,6 +261,7 @@ pub fn boot_iso(iso: &FoundIso) -> Result<(), String> {
     unsafe { boot::install_protocol_interface(Some(initrd_handle), &LOAD_FILE2_GUID, lf2_ptr) }
         .map_err(|err| format!("Cannot install the initrd loader: {err:?}"))?;
 
+    log::line("firmware: starting Linux kernel");
     match boot::start_image(kernel_handle) {
         Ok(()) => Err(String::from("The kernel returned without booting")),
         Err(err) => {
