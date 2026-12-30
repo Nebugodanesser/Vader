@@ -42,7 +42,7 @@ A booted example:
 
 | Family | Images exercised during development |
 | --- | --- |
-| Ubuntu / elementary OS (casper) | Ubuntu 22.04.5, 24.04.4, 26.04.1; elementary OS 8.1 |
+| Ubuntu / elementary OS (casper) | Ubuntu 22.04.5, 24.04.4, 26.04.1; elementary OS 8.1; Rescuezilla 2.6.2 |
 | Fedora live (dracut) | Fedora Workstation Live 45-1.4 |
 | CentOS Stream installer (anaconda) | CentOS Stream 9, CentOS Stream 10 |
 | Debian installer | Debian 12.0.0 netinst, 13.8.0 netinst |
