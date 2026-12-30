@@ -40,10 +40,11 @@ pub fn render_notice(
         panel_h,
     );
     let border_w = m.scaled(1.4).max(1);
-    canvas.fill_rounded_rect(panel, m.radius, theme.panel_border);
-    canvas.fill_rounded_rect(
-        panel.inset(border_w),
-        (m.radius - border_w).max(0),
+    canvas.fill_rounded_rect_with_border(
+        panel,
+        m.radius,
+        border_w,
+        theme.panel_border,
         theme.panel,
     );
 

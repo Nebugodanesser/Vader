@@ -127,21 +127,19 @@ impl Canvas {
         }
     }
 
-    /// Fill a rectangle with anti-aliased rounded corners.
-    pub fn fill_rounded_rect(&mut self, rect: Rect, radius: i32, color: Color) {
-        if rect.width <= 0 || rect.height <= 0 || color.a == 0 {
-            return;
-        }
-        let radius = radius.max(0).min(rect.width / 2).min(rect.height / 2);
-        if radius == 0 {
-            self.fill_rect(rect, color);
-            return;
-        }
-        let Some(clipped) = rect.intersect(self.clip) else {
+    /// Blend one corner box of a rounded rectangle using the signed-distance
+    /// field of the full rectangle. The interior is handled by plain fills.
+    fn blend_rounded_corner(
+        &mut self,
+        rect: Rect,
+        radius: i32,
+        corner: Rect,
+        clipped: Rect,
+        color: Color,
+    ) {
+        let Some(part) = corner.intersect(clipped) else {
             return;
         };
-
-        // Signed distance to a rounded rectangle: negative inside.
         let half_w = rect.width as f32 / 2.0;
         let half_h = rect.height as f32 / 2.0;
         let cx = rect.x as f32 + half_w;
@@ -150,10 +148,10 @@ impl Canvas {
         let by = half_h - radius as f32;
         let r = radius as f32;
 
-        for y in clipped.y..clipped.bottom() {
+        for y in part.y..part.bottom() {
             let dy = y as f32 + 0.5 - cy;
             let qy = (if dy < 0.0 { -dy } else { dy }) - by;
-            for x in clipped.x..clipped.right() {
+            for x in part.x..part.right() {
                 let dx = x as f32 + 0.5 - cx;
                 let qx = (if dx < 0.0 { -dx } else { dx }) - bx;
                 let ox = if qx > 0.0 { qx } else { 0.0 };
@@ -175,6 +173,119 @@ impl Canvas {
                 }
             }
         }
+    }
+
+    /// Fill a rectangle with anti-aliased rounded corners.
+    pub fn fill_rounded_rect(&mut self, rect: Rect, radius: i32, color: Color) {
+        if rect.width <= 0 || rect.height <= 0 || color.a == 0 {
+            return;
+        }
+        let radius = radius.max(0).min(rect.width / 2).min(rect.height / 2);
+        if radius == 0 {
+            self.fill_rect(rect, color);
+            return;
+        }
+        let Some(clipped) = rect.intersect(self.clip) else {
+            return;
+        };
+
+        let x0 = rect.x;
+        let y0 = rect.y;
+        let x1 = rect.right();
+        let y1 = rect.bottom();
+
+        // The interior of a rounded rectangle is flat. Fill it with plain
+        // rectangles and evaluate the signed-distance field only in the four
+        // small corner boxes; full-screen panels otherwise spend a sqrtf on
+        // every pixel of the screen on every repaint.
+        let middle_w = rect.width - 2 * radius;
+        if middle_w > 0 {
+            self.fill_rect(Rect::new(x0 + radius, y0, middle_w, radius), color);
+            self.fill_rect(Rect::new(x0 + radius, y1 - radius, middle_w, radius), color);
+        }
+        let middle_h = rect.height - 2 * radius;
+        if middle_h > 0 {
+            self.fill_rect(Rect::new(x0, y0 + radius, rect.width, middle_h), color);
+        }
+
+        for corner in [
+            Rect::new(x0, y0, radius, radius),
+            Rect::new(x1 - radius, y0, radius, radius),
+            Rect::new(x0, y1 - radius, radius, radius),
+            Rect::new(x1 - radius, y1 - radius, radius, radius),
+        ] {
+            self.blend_rounded_corner(rect, radius, corner, clipped, color);
+        }
+    }
+
+    /// Fill a rounded rectangle with an opaque body and a border.
+    ///
+    /// This produces the same result as filling the outer rounded rectangle
+    /// with `border` and then the inset rounded rectangle with `fill`, but
+    /// avoids painting the area that the opaque body immediately replaces.
+    pub fn fill_rounded_rect_with_border(
+        &mut self,
+        rect: Rect,
+        radius: i32,
+        border_width: i32,
+        border: Color,
+        fill: Color,
+    ) {
+        if rect.width <= 0 || rect.height <= 0 {
+            return;
+        }
+        let radius = radius.max(0).min(rect.width / 2).min(rect.height / 2);
+        let border_width = border_width.max(0);
+        if border_width == 0 || border_width > radius || fill.a != 255 || radius == 0 {
+            self.fill_rounded_rect(rect, radius, border);
+            self.fill_rounded_rect(
+                rect.inset(border_width),
+                (radius - border_width).max(0),
+                fill,
+            );
+            return;
+        }
+        let Some(clipped) = rect.intersect(self.clip) else {
+            return;
+        };
+        let x0 = rect.x;
+        let y0 = rect.y;
+        let x1 = rect.right();
+        let y1 = rect.bottom();
+
+        // Outer shape only where the inner opaque fill will not cover it:
+        // four corner boxes and thin straight edge strips.
+        if border.a != 0 {
+            let middle_w = rect.width - 2 * radius;
+            if middle_w > 0 {
+                self.fill_rect(Rect::new(x0 + radius, y0, middle_w, border_width), border);
+                self.fill_rect(
+                    Rect::new(x0 + radius, y1 - border_width, middle_w, border_width),
+                    border,
+                );
+            }
+            let middle_h = rect.height - 2 * radius;
+            if middle_h > 0 {
+                self.fill_rect(Rect::new(x0, y0 + radius, border_width, middle_h), border);
+                self.fill_rect(
+                    Rect::new(x1 - border_width, y0 + radius, border_width, middle_h),
+                    border,
+                );
+            }
+            for corner in [
+                Rect::new(x0, y0, radius, radius),
+                Rect::new(x1 - radius, y0, radius, radius),
+                Rect::new(x0, y1 - radius, radius, radius),
+                Rect::new(x1 - radius, y1 - radius, radius, radius),
+            ] {
+                self.blend_rounded_corner(rect, radius, corner, clipped, border);
+            }
+        }
+        self.fill_rounded_rect(
+            rect.inset(border_width),
+            (radius - border_width).max(0),
+            fill,
+        );
     }
 
     /// Blend an 8-bit alpha coverage bitmap using `color`.
@@ -277,6 +388,39 @@ mod tests {
         let p = canvas.pixel(1, 1);
         assert!((p.r as i32 - 128).abs() <= 1);
         assert_eq!(p.r, p.g);
+    }
+
+    #[test]
+    fn rounded_border_matches_two_pass_drawing() {
+        for (radius, border_w) in [(20, 1), (20, 4), (8, 8), (12, 2)] {
+            let rect = Rect::new(11, 7, 97, 73);
+            let border = Color::rgba(0, 213, 255, 155);
+            let fill = Color::rgb(7, 11, 15);
+            let mut two_pass = Canvas::new(Size::new(120, 90));
+            two_pass.fill(Color::rgb(1, 2, 3));
+            two_pass.fill_rounded_rect(rect, radius, border);
+            two_pass.fill_rounded_rect(rect.inset(border_w), (radius - border_w).max(0), fill);
+            let mut combined = Canvas::new(Size::new(120, 90));
+            combined.fill(Color::rgb(1, 2, 3));
+            combined.fill_rounded_rect_with_border(rect, radius, border_w, border, fill);
+            assert_eq!(
+                two_pass.pixels(),
+                combined.pixels(),
+                "r={radius} b={border_w}"
+            );
+        }
+    }
+
+    #[test]
+    fn rounded_rect_respects_clip() {
+        let mut canvas = Canvas::new(Size::new(40, 40));
+        canvas.fill(Color::BLACK);
+        canvas.set_clip(Rect::new(10, 10, 10, 10));
+        canvas.fill_rounded_rect(Rect::new(0, 0, 40, 40), 12, Color::WHITE);
+        assert_eq!(canvas.pixel(9, 9), Color::BLACK);
+        assert_eq!(canvas.pixel(10, 10), Color::WHITE);
+        assert_eq!(canvas.pixel(19, 19), Color::WHITE);
+        assert_eq!(canvas.pixel(20, 20), Color::BLACK);
     }
 
     #[test]

@@ -170,15 +170,69 @@ impl GopRenderer {
         let row_bytes = stride
             .checked_mul(pixel_bytes)
             .ok_or(RenderError::NoUsableMode)?;
+        if stride < width {
+            return Err(RenderError::NoUsableMode);
+        }
         let pixels = canvas.pixels();
-
-        // Build one row at a time in the framebuffer's native pixel layout.
-        let mut row = Vec::new();
-        row.resize(row_bytes, 0u8);
         let mut fb = self.gop.frame_buffer();
         let base = fb.as_mut_ptr();
         let fb_bytes = fb.size();
 
+        // Fast path for the usual 32-bpp framebuffer: pack pixels into a u32
+        // row buffer and copy each scanline with one memcpy. This avoids a
+        // per-pixel to_le_bytes/copy_from_slice sequence on every redraw.
+        if pixel_bytes == 4 {
+            let mask = match layout {
+                Layout::Bitmask(mask, _) => Some(mask),
+                _ => None,
+            };
+            let mut row = Vec::new();
+            row.resize(stride, 0u32);
+            for y in 0..height {
+                if stride > width {
+                    row[width..].fill(0);
+                }
+                let src_row = &pixels[y * width..(y + 1) * width];
+                match layout {
+                    Layout::Rgb => {
+                        for (dst, c) in row.iter_mut().zip(src_row) {
+                            *dst = (c.r as u32) | ((c.g as u32) << 8) | ((c.b as u32) << 16);
+                        }
+                    }
+                    Layout::Bgr => {
+                        for (dst, c) in row.iter_mut().zip(src_row) {
+                            *dst = (c.b as u32) | ((c.g as u32) << 8) | ((c.r as u32) << 16);
+                        }
+                    }
+                    Layout::Bitmask(_, _) => {
+                        let mask = mask.expect("bitmask layout has masks");
+                        for (dst, c) in row.iter_mut().zip(src_row) {
+                            *dst = pack_channel(c.r, mask.red)
+                                | pack_channel(c.g, mask.green)
+                                | pack_channel(c.b, mask.blue);
+                        }
+                    }
+                }
+                let row_offset = y.checked_mul(row_bytes).ok_or(RenderError::NoUsableMode)?;
+                if row_offset + row_bytes > fb_bytes {
+                    break;
+                }
+                // SAFETY: the offset and length were bounds-checked against the
+                // framebuffer size, and `base` comes from the GOP framebuffer.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        row.as_ptr().cast::<u8>(),
+                        base.add(row_offset),
+                        row_bytes,
+                    );
+                }
+            }
+            return Ok(());
+        }
+
+        // Build one row at a time in the framebuffer's native pixel layout.
+        let mut row = Vec::new();
+        row.resize(row_bytes, 0u8);
         for y in 0..height {
             row.fill(0);
             let src_row = &pixels[y * width..(y + 1) * width];
@@ -188,8 +242,7 @@ impl GopRenderer {
                 row[start..start + pixel_bytes].copy_from_slice(&packed[..pixel_bytes]);
             }
             let row_offset = y.checked_mul(row_bytes).ok_or(RenderError::NoUsableMode)?;
-            let end = row_offset + row_bytes;
-            if end > fb_bytes {
+            if row_offset + row_bytes > fb_bytes {
                 break;
             }
             // SAFETY: the offset and length were bounds-checked against the

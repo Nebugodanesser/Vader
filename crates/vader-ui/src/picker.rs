@@ -471,10 +471,11 @@ impl Picker {
 
         // Centered rounded panel: draw the border, then the inset body.
         let border_w = m.scaled(1.4).max(1);
-        canvas.fill_rounded_rect(layout.panel, m.radius, theme.panel_border);
-        canvas.fill_rounded_rect(
-            layout.panel.inset(border_w),
-            (m.radius - border_w).max(0),
+        canvas.fill_rounded_rect_with_border(
+            layout.panel,
+            m.radius,
+            border_w,
+            theme.panel_border,
             theme.panel,
         );
 
@@ -559,18 +560,20 @@ impl Picker {
 
                 if selected {
                     let border = theme.accent.with_alpha(155);
-                    canvas.fill_rounded_rect(row, m.row_radius, border);
-                    canvas.fill_rounded_rect(
-                        row.inset(row_border_w),
-                        (m.row_radius - row_border_w).max(0),
+                    canvas.fill_rounded_rect_with_border(
+                        row,
+                        m.row_radius,
+                        row_border_w,
+                        border,
                         selected_fill,
                     );
                 } else if hovered {
                     let border = theme.accent.with_alpha(95);
-                    canvas.fill_rounded_rect(row, m.row_radius, border);
-                    canvas.fill_rounded_rect(
-                        row.inset(row_border_w),
-                        (m.row_radius - row_border_w).max(0),
+                    canvas.fill_rounded_rect_with_border(
+                        row,
+                        m.row_radius,
+                        row_border_w,
+                        border,
                         hover_fill,
                     );
                 }
