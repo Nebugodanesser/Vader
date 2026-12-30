@@ -284,6 +284,10 @@ python3 tools/qemu.py stop
   failed 0xc0000225`) because of an upstream OVMF regression that also occurs
   with a direct QEMU CD-ROM. Use an older OVMF (verified with 2024.02) for
   Windows 7.
+- Windows 7 is not a supported real-hardware installation target. On physical
+  Insyde firmware it can hang at the `Starting Windows` screen, and its WinPE
+  3.0 cannot attach ISO files with `OpenVirtualDisk` / `AttachVirtualDisk`
+  (ISO mounting through these APIs requires Windows 8 or newer).
 - Linux support is profile-based; an ISO without a supported kernel/initrd
   layout is reported as unsupported rather than booted generically.
 
