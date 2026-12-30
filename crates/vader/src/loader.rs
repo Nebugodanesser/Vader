@@ -116,6 +116,7 @@ fn family_name(family: profile::Family) -> &'static str {
         profile::Family::Anaconda => "anaconda",
         profile::Family::Debian => "debian",
         profile::Family::Proxmox => "proxmox",
+        profile::Family::DebianLive => "debian-live",
     }
 }
 

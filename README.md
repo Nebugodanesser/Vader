@@ -27,7 +27,9 @@ or external bootloader.
 - **Linux boot** by loading the kernel from the ISO, exposing the ISO's NTFS
   extents through device-mapper, and appending distro-specific setup files to
   the initrd. Proxmox VE images use an injected `rdinit` wrapper that attaches
-  the ISO to a loop device through the initrd's `ntfs3` driver.
+  the ISO to a loop device through the initrd's `ntfs3` driver. Debian
+  live-boot images (such as GParted Live) get the mapping from a hook and boot
+  with `live-media=/dev/mapper/vader`.
 - **Windows boot** by exposing the ISO as a virtual read-only El Torito
   CD-ROM, plus a pure-Rust WinPE helper that mounts the original ISO inside
   Windows Setup so `install.wim` / `install.esd` is visible to the installer.
@@ -44,6 +46,7 @@ A booted example:
 | Fedora live (dracut) | Fedora Workstation Live 45-1.4 |
 | CentOS Stream installer (anaconda) | CentOS Stream 9, CentOS Stream 10 |
 | Debian installer | Debian 12.0.0 netinst, 13.8.0 netinst |
+| Debian live (live-boot) | GParted Live 1.8.1-6 amd64 |
 | Proxmox VE installer | Proxmox VE 9.3-1 |
 | Windows (virtual CD-ROM + WinPE helper) | Windows 8.1, Windows 10 22H2, Windows 11 |
 
@@ -260,7 +263,12 @@ python3 tools/qemu.py stop
   device-mapper linear table from the ISO file's NTFS extents, exposes the
   initrd through `EFI_LOAD_FILE2_PROTOCOL`, and starts the kernel with an
   injected `newc` cpio archive. Profiles cover casper live images, Fedora
-  dracut live images, Anaconda installer media, and the Debian installer.
+  dracut live images, Anaconda installer media, the Debian installer, Debian
+  live-boot images, and Proxmox VE. For Debian live-boot images (for example
+  GParted Live), the initrd already contains `dmsetup` and `dm-mod`; a hook
+  sourced by `live-boot` creates the `vader` mapping, and the command line
+  names it explicitly with `live-media=/dev/mapper/vader` because live-boot's
+  automatic scan skips `dm-*` devices.
   Proxmox VE's initrd has no `dmsetup`, so Vader instead boots it with
   `rdinit=/vader-init`: the wrapper mounts the NTFS volume read-only using the
   initrd's `ntfs3` (or `ntfs`) module, attaches the selected ISO to
@@ -297,6 +305,10 @@ python3 tools/qemu.py stop
   (ISO mounting through these APIs requires Windows 8 or newer).
 - Linux support is profile-based; an ISO without a supported kernel/initrd
   layout is reported as unsupported rather than booted generically.
+- The Debian live-boot profile requires an initrd that ships `dmsetup` and the
+  `dm-mod` module (verified with GParted Live 1.8.1-6 amd64). GParted Live's
+  own default boot options include interactive keymap, language, and start-mode
+  prompts before the desktop; answer them just as when booting from CD/USB.
 - The Proxmox VE profile requires an initrd that ships the `ntfs3` or `ntfs`
   kernel module (verified with Proxmox VE 9.3-1). With QEMU's `cirrus` VGA,
   Proxmox's graphical installer can fail in Xorg (`ScreenInit failed`); use
