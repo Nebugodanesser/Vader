@@ -630,7 +630,7 @@ impl Picker {
                 // Flavor badge: compact black type on an accent pill, much
                 // smaller than the secondary text so it reads as a quiet tag.
                 let label = entry.flavor.label();
-                let badge_px = (m.small_px / 2).max(11);
+                let badge_px = (m.small_px / 2).max(11) + 1;
                 let label_w = text.width(label, badge_px);
                 let badge_pad = m.scaled(5.0).max(3);
                 let badge_w = label_w + 2 * badge_pad;
