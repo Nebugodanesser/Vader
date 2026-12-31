@@ -53,7 +53,7 @@ A booted example:
 | Arch Linux (archiso) | Arch Linux 2026.12.01 |
 | SystemRescue (archiso) | SystemRescue 13.04 amd64 |
 | Alpine Linux standard install (mkinitfs) | Alpine Linux 3.25.1 standard x86_64 |
-| Fedora live (dracut) | Fedora Workstation Live 45-1.4 |
+| Fedora / openSUSE live (dracut) | Fedora Workstation Live 45-1.4; openSUSE Tumbleweed GNOME Live Snapshot20261229 |
 | CentOS Stream installer (anaconda) | CentOS Stream 9, CentOS Stream 10 |
 | Debian installer | Debian 12.0.0 netinst, 13.8.0 netinst |
 | Kali Linux installer (simple-cdd) | Kali Linux 2026.4 installer amd64 |
@@ -277,7 +277,7 @@ python3 tools/qemu.py stop
   initrd through `EFI_LOAD_FILE2_PROTOCOL`, and starts the kernel with an
   injected `newc` cpio archive. Profiles cover casper live images, Arch Linux
   and SystemRescue archiso media, Alpine Linux standard install media, Fedora
-  dracut live images, Anaconda installer media, the Debian installer, Kali's
+  and openSUSE dracut live images, Anaconda installer media, the Debian installer, Kali's
   simple-cdd installer, Debian live-boot images, and Proxmox VE. For Debian
   live-boot images (for example GParted Live), the
   initrd already contains `dmsetup` and `dm-mod`; a hook
