@@ -81,7 +81,7 @@ fn relative_axis_gain(resolution: u64, px_per_mm: f32) -> f32 {
 
 /// Touchpads cover a smaller physical surface than mice, so give them a
 /// higher multiplier while keeping the mouse speed at the comfortable 1x.
-const TOUCHPAD_SPEED: f32 = 2.0;
+const TOUCHPAD_SPEED: f32 = 2.5;
 
 /// Target pointer speed: about one screen height per 90 mm of physical
 /// movement, scaled down for lower-resolution displays.
@@ -602,9 +602,9 @@ mod tests {
         assert!((8192.0 * gain - 1.5).abs() < 0.01);
         // A pointer reporting 4 counts per millimetre gets 3 px per count.
         assert!((relative_axis_gain(4, mouse_px_per_mm) - 3.0).abs() < 0.001);
-        // Touchpads get the separate 2x multiplier.
+        // Touchpads get the separate 2.5x multiplier.
         let touchpad_px_per_mm = pointer_px_per_mm(1080, true);
-        assert!((touchpad_px_per_mm - 24.0).abs() < 0.001);
+        assert!((touchpad_px_per_mm - 30.0).abs() < 0.001);
     }
 
     #[test]
