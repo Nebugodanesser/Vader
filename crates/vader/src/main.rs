@@ -299,6 +299,7 @@ fn run() -> uefi::Result<()> {
                                 String::from("Loading the Windows boot loader...")
                             }
                             IsoFlavor::Linux => String::from("Loading the kernel and initrd..."),
+                            IsoFlavor::Bsd => String::from("Loading the BSD boot loader..."),
                             IsoFlavor::Other => String::from("Loading the boot loader..."),
                         };
                         let loading = NoticeData {

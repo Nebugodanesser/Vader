@@ -34,6 +34,10 @@ or external bootloader.
 - **Windows boot** by exposing the ISO as a virtual read-only El Torito
   CD-ROM, plus a pure-Rust WinPE helper that mounts the original ISO inside
   Windows Setup so `install.wim` / `install.esd` is visible to the installer.
+- **FreeBSD boot** by exposing the ISO as a virtual read-only El Torito
+  CD-ROM and adding a synthetic root file that points at the whole ISO, so
+  FreeBSD's loader preloads it as an `md(4)` root disk without changing the
+  ISO on NTFS.
 
 A booted example:
 
@@ -53,6 +57,7 @@ A booted example:
 | Kali Linux installer (simple-cdd) | Kali Linux 2026.4 installer amd64 |
 | Debian live (live-boot) | GParted Live 1.8.1-6 amd64; Clonezilla Live 3.3.5-12 amd64 |
 | Proxmox VE installer | Proxmox VE 9.3-1 |
+| FreeBSD install (virtual CD-ROM + `md(4)` root) | FreeBSD 15.2-RELEASE amd64 bootonly |
 | Windows (virtual CD-ROM + WinPE helper) | Windows 8.1, Windows 10 22H2, Windows 11 |
 
 ## Requirements
@@ -293,6 +298,13 @@ python3 tools/qemu.py stop
   `Autounattend.xml` locates the ESP and runs the pure-Rust helper from
   `EFI/VADER/vader-winpe.exe`; the helper attaches the original ISO with
   `OpenVirtualDisk` / `AttachVirtualDisk` and locates the Windows media.
+- **FreeBSD boot** (`crates/vader/src/win.rs`, `crates/vader-iso`): FreeBSD's
+  El Torito boot loader reads the virtual CD through the firmware, but the
+  FreeBSD kernel cannot see that synthetic drive. Vader therefore adds a
+  synthetic `/v` file entry to the ISO's root directory in the virtual
+  overlay; that entry points at the whole ISO image. The overlay also rewrites
+  `/boot/loader.conf` so `loader.efi` preloads `/v` as an `md_image` and the
+  kernel mounts `cd9660:/dev/md0` as root. The ISO on NTFS is never modified.
 
 ## Limitations
 
@@ -331,6 +343,11 @@ python3 tools/qemu.py stop
 - The SystemRescue profile is verified with SystemRescue 13.04 amd64. It loads
   the main `sysresccd.img` initrd; the separate Intel/AMD CPU microcode initrds
   are not loaded.
+- The FreeBSD profile is verified with FreeBSD 15.2-RELEASE amd64 bootonly.
+  The whole ISO is preloaded into RAM as the `md(4)` root disk, so booting
+  requires at least the ISO size in free RAM and an additional copying delay
+  proportional to the ISO size. It relies on Rock Ridge and `/boot/loader.conf`
+  and currently supports ISO images up to 4 GiB.
 
 ## Workspace
 
@@ -344,7 +361,7 @@ python3 tools/qemu.py stop
 | `vader-ntfs` | Read-only NTFS reader (MFT, attributes, indexes, data runs) |
 | `vader-iso` | ISO 9660 / Rock Ridge / Joliet / UDF reader |
 | `vader-boot` | Host-testable boot planning, device-mapper tables, cpio, Debian setup |
-| `vader` | UEFI boot manager application and Windows virtual CD-ROM |
+| `vader` | UEFI boot manager application and Windows/FreeBSD virtual CD-ROM |
 | `vader-winpe` | Pure-Rust Windows helper that mounts the ISO inside WinPE |
 
 Other directories:

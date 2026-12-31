@@ -11,6 +11,7 @@
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
@@ -27,7 +28,7 @@ use uefi_raw::protocol::block::{BlockIoMedia, BlockIoProtocol};
 use uefi_raw::protocol::device_path::DevicePathProtocol;
 use uefi_raw::protocol::disk::DiskIoProtocol;
 use uefi_raw::Boolean;
-use vader_iso::ReadAt;
+use vader_iso::{IsoImage, ReadAt};
 
 use crate::log::line;
 use crate::volume::IsoSource;
@@ -515,59 +516,71 @@ fn write_winpe_config(iso_name: &str) -> Result<(), String> {
     crate::esp::write_file(WINPE_CONFIG_PATH, content.as_bytes())
 }
 
-/// Boot a Windows ISO from a virtual read-only CD-ROM.
+/// Boot a bootable UEFI ISO through the virtual read-only CD-ROM.
 ///
-/// On success this never returns normally: Windows `bootmgr`/WinPE takes over.
-pub fn boot_windows(
+/// `tag` prefixes diagnostic lines and `os_name` names the target in user
+/// visible errors. Windows additionally writes its WinPE helper config and
+/// replaces the prompting El Torito image with `efisys_noprompt.bin`.
+fn boot_virtual_cd(
     source: IsoSource,
     iso_name: &str,
     patches: Vec<OverlayPatch>,
+    tag: &str,
+    os_name: &str,
+    windows: bool,
 ) -> Result<(), String> {
     let source_bytes = source.size();
     let patch_count = patches.len();
     line(&format!(
-        "win: preparing virtual CD for {iso_name} ({source_bytes} bytes, {patch_count} patch(es))"
+        "{tag}: preparing virtual CD for {iso_name} ({source_bytes} bytes, {patch_count} patch(es))"
     ));
-    write_winpe_config(iso_name)?;
-    line(&format!("winpe: wrote {iso_name} to {WINPE_CONFIG_PATH}"));
     let cd = install_virtual_cd(source, patches)?;
-    line("win: virtual CD installed");
+    line(&format!("{tag}: virtual CD installed"));
     let mut fs = find_boot_filesystem(&cd)?;
     line(&format!(
-        "win: boot filesystem ready (loader {}, eltorito LBA {:?}, {} outer handle(s))",
+        "{tag}: boot filesystem ready (loader {}, eltorito LBA {:?}, {} outer handle(s))",
         fs.loader,
         fs.eltorito_start_lba,
         fs.outer_handles.len()
     ));
-    if let Some(start_lba) = fs.eltorito_start_lba {
-        if let Some(image) = read_noprompt_image(&fs.outer_handles) {
-            let image_len = image.len();
-            line(&format!(
-                "win: applying efisys_noprompt.bin ({image_len} bytes) at LBA {start_lba}"
-            ));
-            cd.add_patch(start_lba * BLOCK_SIZE, image);
-            // Reconnect the controller so the firmware's El Torito and FAT
-            // drivers reread the replaced boot image and drop cached sectors.
-            let _ = boot::disconnect_controller(cd.handle, None, None);
-            if let Err(err) = boot::connect_controller(cd.handle, &[], None, true) {
-                return Err(format!("Cannot mount the virtual CD-ROM: {err:?}"));
+    if windows {
+        if let Some(start_lba) = fs.eltorito_start_lba {
+            if let Some(image) = read_noprompt_image(&fs.outer_handles) {
+                let image_len = image.len();
+                line(&format!(
+                    "{tag}: applying efisys_noprompt.bin ({image_len} bytes) at LBA {start_lba}"
+                ));
+                cd.add_patch(start_lba * BLOCK_SIZE, image);
+                // Reconnect the controller so the firmware's El Torito and FAT
+                // drivers reread the replaced boot image and drop cached sectors.
+                let _ = boot::disconnect_controller(cd.handle, None, None);
+                if let Err(err) = boot::connect_controller(cd.handle, &[], None, true) {
+                    return Err(format!("Cannot mount the virtual CD-ROM: {err:?}"));
+                }
+                line(&format!(
+                    "{tag}: virtual CD reconnected after noprompt patch"
+                ));
+                fs = find_boot_filesystem(&cd)?;
+                line(&format!(
+                    "{tag}: boot filesystem reloaded (loader {})",
+                    fs.loader
+                ));
+            } else {
+                line(&format!(
+                    "{tag}: efisys_noprompt.bin not found, keeping default boot image"
+                ));
             }
-            line("win: virtual CD reconnected after noprompt patch");
-            fs = find_boot_filesystem(&cd)?;
-            line(&format!(
-                "win: boot filesystem reloaded (loader {})",
-                fs.loader
-            ));
-        } else {
-            line("win: efisys_noprompt.bin not found, keeping default boot image");
         }
     }
     let full_path = build_file_path(&fs.path, fs.loader)?;
     let device_path: &DevicePath = full_path
         .as_slice()
         .try_into()
-        .map_err(|_| String::from("Invalid Windows boot device path"))?;
-    line(&format!("win: loading Windows boot loader {}", fs.loader));
+        .map_err(|_| format!("Invalid {os_name} boot device path"))?;
+    line(&format!(
+        "{tag}: loading {os_name} boot loader {}",
+        fs.loader
+    ));
 
     let image = boot::load_image(
         boot::image_handle(),
@@ -576,13 +589,91 @@ pub fn boot_windows(
             boot_policy: BootPolicy::ExactMatch,
         },
     )
-    .map_err(|err| format!("Firmware rejected the Windows boot loader: {err:?}"))?;
-    line("win: starting Windows boot loader");
+    .map_err(|err| format!("Firmware rejected the {os_name} boot loader: {err:?}"))?;
+    line(&format!("{tag}: starting {os_name} boot loader"));
     match boot::start_image(image) {
-        Ok(()) => Err(String::from("Windows boot loader returned without booting")),
+        Ok(()) => Err(format!("{os_name} boot loader returned without booting")),
         Err(err) => {
             let _ = boot::unload_image(image);
-            Err(format!("Windows boot loader failed to start: {err:?}"))
+            Err(format!("{os_name} boot loader failed to start: {err:?}"))
         }
     }
+}
+
+/// Boot a Windows ISO from a virtual read-only CD-ROM.
+///
+/// On success this never returns normally: Windows `bootmgr`/WinPE takes over.
+pub fn boot_windows(
+    source: IsoSource,
+    iso_name: &str,
+    patches: Vec<OverlayPatch>,
+) -> Result<(), String> {
+    write_winpe_config(iso_name)?;
+    line(&format!("winpe: wrote {iso_name} to {WINPE_CONFIG_PATH}"));
+    boot_virtual_cd(source, iso_name, patches, "win", "Windows", true)
+}
+
+/// Build the in-memory ISO patches needed to boot FreeBSD from a virtual CD.
+///
+/// FreeBSD's loader can install a preloaded `md(4)` image as the root disk.
+/// Vader adds a synthetic `/v` file at the ISO root that points at the whole
+/// ISO image, then points `/boot/loader.conf` at that file and asks the kernel
+/// to mount it as `cd9660:/dev/md0`. This keeps the ISO itself untouched on
+/// the NTFS volume while giving the FreeBSD kernel a block device it can read.
+pub fn freebsd_patches<R: ReadAt>(
+    image: &mut IsoImage<R>,
+    image_size: u64,
+) -> Result<Vec<OverlayPatch>, String> {
+    let image_size =
+        u32::try_from(image_size).map_err(|_| String::from("FreeBSD ISO is larger than 4 GiB"))?;
+    let alias = image
+        .root_alias_patch(b"V.ISO;1", b"v", 0, image_size)
+        .map_err(|err| format!("Cannot add the FreeBSD memory-disk alias: {err:?}"))?;
+    let mut patches = vec![OverlayPatch {
+        offset: alias.offset,
+        data: alias.data,
+    }];
+
+    let conf = image
+        .lookup("/boot/loader.conf")
+        .map_err(|err| format!("Cannot read /boot/loader.conf: {err:?}"))?
+        .ok_or_else(|| String::from("FreeBSD ISO has no /boot/loader.conf"))?;
+    if conf.is_dir {
+        return Err(String::from("/boot/loader.conf is a directory"));
+    }
+    if conf.extents.len() != 1 || conf.size > conf.extents[0].len as u64 {
+        return Err(String::from("/boot/loader.conf is not contiguous"));
+    }
+    let conf_len =
+        usize::try_from(conf.size).map_err(|_| String::from("/boot/loader.conf is too large"))?;
+    let mut content = Vec::from(
+        &b"mdroot_load=\"YES\"\nmdroot_type=\"md_image\"\nmdroot_name=\"/v\"\nvfs.root.mountfrom=\"cd9660:/dev/md0\"\n"[..],
+    );
+    if content.len() > conf_len {
+        return Err(format!(
+            "/boot/loader.conf is too small ({} bytes, need {} bytes)",
+            conf_len,
+            content.len()
+        ));
+    }
+    content.resize(conf_len, b'\n');
+    patches.push(OverlayPatch {
+        offset: u64::from(conf.extents[0].lba) * vader_iso::LOGICAL_BLOCK_SIZE,
+        data: content,
+    });
+    Ok(patches)
+}
+
+/// Boot FreeBSD install media from a virtual read-only CD-ROM.
+///
+/// The El Torito UEFI image (`boot1.efi`) locates `/boot/loader.efi` and the
+/// kernel on the ISO filesystem exposed by the virtual drive. `patches` add a
+/// synthetic root file that points at the whole ISO and configure the loader
+/// to preload it as the root `md(4)` device.
+pub fn boot_freebsd(
+    source: IsoSource,
+    iso_name: &str,
+    patches: Vec<OverlayPatch>,
+) -> Result<(), String> {
+    boot_virtual_cd(source, iso_name, patches, "freebsd", "FreeBSD", false)
 }

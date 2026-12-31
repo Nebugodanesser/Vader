@@ -180,6 +180,24 @@ fn boot_iso_inner(iso: &FoundIso) -> Result<(), String> {
         return win::boot_windows(source, &iso.name, Vec::new());
     }
 
+    // FreeBSD install media boot their UEFI El Torito image, which in turn
+    // finds /boot/loader.efi and the kernel on the ISO filesystem. Expose the
+    // ISO as a virtual CD-ROM just like Windows media.
+    let freebsd_loader = image
+        .lookup("/boot/loader.efi")
+        .map_err(|err| format!("Cannot read the ISO filesystem: {err:?}"))?
+        .is_some();
+    let freebsd_kernel = image
+        .lookup("/boot/kernel/kernel")
+        .map_err(|err| format!("Cannot read the ISO filesystem: {err:?}"))?
+        .is_some();
+    if freebsd_loader && freebsd_kernel {
+        let patches = win::freebsd_patches(&mut image, iso.size)?;
+        let source = image.into_inner();
+        log::line("boot: FreeBSD media detected, using virtual CD-ROM with ramdisk root");
+        return win::boot_freebsd(source, &iso.name, patches);
+    }
+
     let context = ProfileContext {
         ntfs_uuid: &uuid,
         dm_table: &table,

@@ -143,6 +143,25 @@ fn reads_plain_iso_level_one_names() {
 }
 
 #[test]
+fn root_alias_patch_adds_a_rock_ridge_file() {
+    let mut image = open_fixture("rr.iso");
+    let patch = image
+        .root_alias_patch(b"V.ISO;1", b"v", 0, 0x12345)
+        .unwrap();
+    let mut bytes = fixture_bytes("rr.iso");
+    let start = usize::try_from(patch.offset).unwrap();
+    bytes[start..start + patch.data.len()].copy_from_slice(&patch.data);
+
+    let mut patched = IsoImage::open(bytes).unwrap();
+    let alias = patched.lookup("/v").unwrap().expect("root alias");
+    assert!(!alias.is_dir);
+    assert_eq!(alias.size, 0x12345);
+    assert_eq!(alias.extents.len(), 1);
+    assert_eq!(alias.extents[0].lba, 0);
+    assert_eq!(alias.extents[0].len, 0x12345);
+}
+
+#[test]
 fn rejects_non_iso_data() {
     let zeros = vec![0u8; 64 * 1024];
     match IsoImage::open(zeros) {

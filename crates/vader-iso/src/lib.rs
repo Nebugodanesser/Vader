@@ -106,6 +106,15 @@ struct ParsedRecord {
     name: RecordName,
 }
 
+/// A byte-range replacement applied to an ISO image in memory at boot time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IsoPatch {
+    /// Byte offset from the start of the ISO image.
+    pub offset: u64,
+    /// Replacement bytes for this range.
+    pub data: Vec<u8>,
+}
+
 /// An opened ISO 9660 image.
 pub struct IsoImage<R: ReadAt> {
     reader: R,
@@ -598,6 +607,95 @@ impl<R: ReadAt> IsoImage<R> {
         }
         let available = (file.size - offset).min(buf.len() as u64) as usize;
         self.read_extents(&file.extents, offset, &mut buf[..available])
+    }
+
+    /// Build a patch that adds a Rock Ridge file entry to the volume root.
+    ///
+    /// The entry points at `target_lba`/`target_size` in the same image and
+    /// can be used to expose a range of the image as a synthetic file without
+    /// moving any existing bytes. The new directory record is written into
+    /// unused space at the end of a root directory block.
+    pub fn root_alias_patch(
+        &mut self,
+        iso_name: &[u8],
+        rock_ridge_name: &[u8],
+        target_lba: u32,
+        target_size: u32,
+    ) -> Result<IsoPatch, Error> {
+        if !self.rock_ridge {
+            return Err(Error::InvalidArgument);
+        }
+        if iso_name.is_empty() || iso_name.len() > 255 {
+            return Err(Error::InvalidArgument);
+        }
+        if rock_ridge_name.is_empty() || rock_ridge_name.len() > 250 {
+            return Err(Error::InvalidArgument);
+        }
+        let name_len = iso_name.len();
+        let name_pad = usize::from(name_len % 2 == 0);
+        let susp_len = 5 + rock_ridge_name.len();
+        let record_len = (33 + name_len + name_pad + susp_len + 1) & !1;
+        if record_len > 255 {
+            return Err(Error::InvalidArgument);
+        }
+
+        let root = self.root.clone();
+        let extent = root
+            .extents
+            .first()
+            .ok_or(Error::Corrupt("root directory has no extent"))?;
+        let root_lba = extent.lba;
+        let root_size = usize::try_from(root.size).map_err(|_| Error::Corrupt("root too large"))?;
+        let block_count = root_size.div_ceil(LOGICAL_BLOCK_SIZE as usize);
+        let mut block = [0u8; LOGICAL_BLOCK_SIZE as usize];
+        let mut date = None;
+        for block_index in 0..block_count {
+            let offset = (u64::from(root_lba) + block_index as u64) * LOGICAL_BLOCK_SIZE;
+            self.reader.read_at(offset, &mut block)?;
+            if date.is_none() {
+                if block[0] < 34 {
+                    return Err(Error::Corrupt("invalid root directory record"));
+                }
+                let mut value = [0u8; 7];
+                value.copy_from_slice(&block[18..25]);
+                date = Some(value);
+            }
+            let mut used = 0usize;
+            while used < block.len() && block[used] != 0 {
+                let len = block[used] as usize;
+                if len < 34 || used + len > block.len() {
+                    return Err(Error::Corrupt("invalid root directory record length"));
+                }
+                used += len;
+            }
+            if used < block.len()
+                && block.len() - used >= record_len
+                && block[used..].iter().all(|&byte| byte == 0)
+            {
+                let mut record = vec![0u8; record_len];
+                record[0] = record_len as u8;
+                record[2..6].copy_from_slice(&target_lba.to_le_bytes());
+                record[6..10].copy_from_slice(&target_lba.to_be_bytes());
+                record[10..14].copy_from_slice(&target_size.to_le_bytes());
+                record[14..18].copy_from_slice(&target_size.to_be_bytes());
+                record[18..25].copy_from_slice(&date.unwrap_or([0; 7]));
+                record[28..30].copy_from_slice(&1u16.to_le_bytes());
+                record[30..32].copy_from_slice(&1u16.to_be_bytes());
+                record[32] = name_len as u8;
+                record[33..33 + name_len].copy_from_slice(iso_name);
+                let susp = 33 + name_len + name_pad;
+                record[susp..susp + 2].copy_from_slice(b"NM");
+                record[susp + 2] = susp_len as u8;
+                record[susp + 3] = 1;
+                record[susp + 4] = 0;
+                record[susp + 5..susp + susp_len].copy_from_slice(rock_ridge_name);
+                return Ok(IsoPatch {
+                    offset: offset + used as u64,
+                    data: record,
+                });
+            }
+        }
+        Err(Error::Corrupt("no space in root directory"))
     }
 
     /// Read a whole file into memory.

@@ -9,6 +9,7 @@ use vader_ui_text::TextEngine;
 pub enum IsoFlavor {
     Windows,
     Linux,
+    Bsd,
     Other,
 }
 
@@ -18,6 +19,7 @@ impl IsoFlavor {
         match self {
             IsoFlavor::Windows => "WINDOWS",
             IsoFlavor::Linux => "LINUX",
+            IsoFlavor::Bsd => "BSD",
             IsoFlavor::Other => "ISO",
         }
     }
@@ -39,6 +41,20 @@ pub fn detect_flavor(name: &str) -> IsoFlavor {
         || file.contains("win11")
     {
         return IsoFlavor::Windows;
+    }
+
+    if [
+        "freebsd",
+        "openbsd",
+        "netbsd",
+        "dragonfly",
+        "pfSense",
+        "opnsense",
+    ]
+    .iter()
+    .any(|hint| file.contains(hint))
+    {
+        return IsoFlavor::Bsd;
     }
 
     const LINUX_HINTS: &[&str] = &[
@@ -167,6 +183,10 @@ mod tests {
         assert_eq!(
             detect_flavor("systemrescue-13.04-amd64.iso"),
             IsoFlavor::Linux
+        );
+        assert_eq!(
+            detect_flavor("FreeBSD-15.2-RELEASE-amd64-bootonly.iso"),
+            IsoFlavor::Bsd
         );
         assert_eq!(detect_flavor("mystery.iso"), IsoFlavor::Other);
     }
