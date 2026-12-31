@@ -30,7 +30,9 @@ or external bootloader.
   wrapper that attaches the ISO to a loop device; Alpine's `ntfs3` module is
   extracted from the ISO's SquashFS modloop. Debian live-boot images (such as
   GParted Live) get the mapping from a hook and boot with
-  `live-media=/dev/mapper/vader`.
+  `live-media=/dev/mapper/vader`. When no specific profile matches, a generic
+  guess profile reads GRUB/syslinux/extlinux configuration or common
+  kernel/initrd names and boots with an injected `rdinit` and udev helpers.
 - **Windows boot** by exposing the ISO as a virtual read-only El Torito
   CD-ROM, plus a pure-Rust WinPE helper that mounts the original ISO inside
   Windows Setup so `install.wim` / `install.esd` is visible to the installer.
@@ -290,6 +292,14 @@ python3 tools/qemu.py stop
   extract `ntfs3.ko` from the ISO's `modloop-lts`, injects it with an
   `rdinit=/vader-init` wrapper, loads the storage drivers, attaches the ISO to
   `/dev/loop0`, and then runs Alpine's original `/init`.
+  When no explicit profile matches, the generic guess profile looks for GRUB,
+  syslinux/isolinux, or extlinux configuration (following syslinux `include`
+  files) to recover kernel/initrd paths and the ISO's own kernel command line,
+  falling back to common `vmlinuz`/`initrd`/`initramfs` naming conventions. It
+  injects `rdinit=/vader-init` together with udev/device-mapper helpers. The
+  wrapper tries the initrd's `ntfs3`/`ntfs` driver and `losetup` to attach the
+  ISO as `/dev/loop0`; if those are unavailable it executes the original
+  `/init`, leaving the udev helper to create `/dev/mapper/vader`.
 - **Windows boot** (`crates/vader/src/win.rs`, `vader-winpe`): Vader exposes
   the ISO as a virtual SATA CD-ROM (`BlockIO` + `DiskIO`), lets the firmware
   create the El Torito filesystem, substitutes the ISO's
@@ -326,8 +336,14 @@ python3 tools/qemu.py stop
   Insyde firmware it can hang at the `Starting Windows` screen, and its WinPE
   3.0 cannot attach ISO files with `OpenVirtualDisk` / `AttachVirtualDisk`
   (ISO mounting through these APIs requires Windows 8 or newer).
-- Linux support is profile-based; an ISO without a supported kernel/initrd
-  layout is reported as unsupported rather than booted generically.
+- Generic Linux fallback support is best-effort. It requires either an initrd
+  with `ntfs3`/`ntfs` and `losetup`, or a udev-based initrd with `dmsetup` and
+  `dm-mod`, and relies on the ISO's own bootloader command line to locate the
+  root filesystem. It is verified with a GParted Live 1.8.1-6 image repacked
+  with its kernel/initrd under `/custom` and a GRUB configuration (reaching
+  the live system's package configuration screen). An ISO with neither a
+  recognised profile, usable bootloader configuration/common paths, nor one
+  of those initrd mechanisms is reported as unsupported.
 - The Debian live-boot profile requires an initrd that ships `dmsetup` and the
   `dm-mod` module (verified with GParted Live 1.8.1-6 amd64 and Clonezilla Live
   3.3.5-12 amd64). GParted Live and Clonezilla Live use their own interactive

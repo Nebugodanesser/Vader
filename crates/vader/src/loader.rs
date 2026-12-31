@@ -120,6 +120,7 @@ fn family_name(family: profile::Family) -> &'static str {
         profile::Family::Proxmox => "proxmox",
         profile::Family::DebianLive => "debian-live",
         profile::Family::Alpine => "alpine",
+        profile::Family::Guess => "guess",
     }
 }
 

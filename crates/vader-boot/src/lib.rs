@@ -20,6 +20,7 @@ extern crate alloc;
 pub mod cpio;
 pub mod deb;
 pub mod dm;
+pub mod guess;
 pub mod profile;
 pub mod squashfs;
 
