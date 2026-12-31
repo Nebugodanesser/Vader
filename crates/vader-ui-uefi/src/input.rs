@@ -38,31 +38,39 @@ struct RelativeSlot {
     gain_y: f32,
 }
 
-/// Firmware touchpads often expose absolute-range counts (for example
-/// `0..65536`) through the relative protocol as well. Scaling those with the
-/// mouse-friendly `width / 640` factor launches the cursor to a screen edge,
-/// so detect large resolutions and map the full range onto the screen.
-fn relative_axis_gain(extent: u32, resolution: u64) -> f32 {
-    if resolution >= 1024 {
-        (extent.max(1) as f32 / resolution as f32).max(0.0001)
-    } else {
-        (extent.max(1) as f32 / 640.0).max(1.0)
-    }
+/// Pointer `ResolutionX`/`ResolutionY` are counts per millimetre. Console
+/// splitters (including EDK2's) normalise every physical pointer to a virtual
+/// resolution of 65536 counts/mm, so raw deltas arrive scaled to that unit:
+/// a small touchpad movement is reported as tens of thousands of counts.
+/// Treating those counts as pixels launched the cursor across the whole
+/// screen. Convert them back to millimetres and multiply by a comfortable
+/// pointer speed instead.
+fn relative_axis_gain(resolution: u64, px_per_mm: f32) -> f32 {
+    px_per_mm / resolution.max(1) as f32
+}
+
+/// Target pointer speed: about one screen height per 90 mm of physical
+/// movement, scaled down for lower-resolution displays.
+fn pointer_px_per_mm(screen_height: u32) -> f32 {
+    (screen_height as f32 / 90.0).max(4.0)
 }
 
 impl RelativeSlot {
     fn new(proto: ScopedProtocol<Pointer>, screen: Size) -> Self {
         let mode = *proto.mode();
-        let mouse_gain = (screen.width as f32 / 640.0).max(1.0);
-        let gain_x = if mode.resolution_x >= 1024 {
-            relative_axis_gain(screen.width, mode.resolution_x)
+        let px_per_mm = pointer_px_per_mm(screen.height);
+        // Some firmware leaves Resolution zero. Fall back to the classic
+        // screen-scaled mouse gain so movement still works.
+        let fallback = (screen.width as f32 / 640.0).max(1.0);
+        let gain_x = if mode.resolution_x > 0 {
+            relative_axis_gain(mode.resolution_x, px_per_mm)
         } else {
-            mouse_gain
+            fallback
         };
-        let gain_y = if mode.resolution_y >= 1024 {
-            relative_axis_gain(screen.height, mode.resolution_y)
+        let gain_y = if mode.resolution_y > 0 {
+            relative_axis_gain(mode.resolution_y, px_per_mm)
         } else {
-            mouse_gain
+            fallback
         };
         Self {
             proto,
@@ -232,7 +240,7 @@ impl InputDevices {
         for (index, pointer) in self.pointers.iter().enumerate() {
             let mode = pointer.proto.mode();
             summary.push_str(&format!(
-                " [{}: resolution {}x{}, gain {:.4}/{:.4}]",
+                " [{}: resolution {}x{}, gain {:.6}/{:.6}]",
                 index, mode.resolution_x, mode.resolution_y, pointer.gain_x, pointer.gain_y
             ));
         }
@@ -312,8 +320,14 @@ impl InputDevices {
                 self.accum_x -= dx as f32;
                 self.accum_y -= dy as f32;
                 let new = Point::new(
-                    (self.cursor.x + dx).clamp(0, self.screen.width.saturating_sub(1) as i32),
-                    (self.cursor.y + dy).clamp(0, self.screen.height.saturating_sub(1) as i32),
+                    self.cursor
+                        .x
+                        .saturating_add(dx)
+                        .clamp(0, self.screen.width.saturating_sub(1) as i32),
+                    self.cursor
+                        .y
+                        .saturating_add(dy)
+                        .clamp(0, self.screen.height.saturating_sub(1) as i32),
                 );
                 if new != self.cursor {
                     self.cursor = new;
@@ -491,12 +505,15 @@ mod tests {
     }
 
     #[test]
-    fn scales_absolute_range_relative_counts_to_screen() {
-        let large_x = relative_axis_gain(1920, 65536);
-        let large_y = relative_axis_gain(1080, 65536);
-        assert!((large_x - 1920.0 / 65536.0).abs() < 0.0001);
-        assert!((large_y - 1080.0 / 65536.0).abs() < 0.0001);
-        // Classic mouse counts still use the comfortable mouse gain.
-        assert_eq!(relative_axis_gain(1920, 4), 3.0);
+    fn scales_relative_counts_from_counts_per_mm() {
+        let px_per_mm = pointer_px_per_mm(1080);
+        assert!((px_per_mm - 12.0).abs() < 0.001);
+        // ConSplitter virtual resolution: 65536 counts per millimetre.
+        let gain = relative_axis_gain(65536, px_per_mm);
+        assert!((gain - 12.0 / 65536.0).abs() < 1e-9);
+        // An observed 8192-count touchpad step is 0.125 mm, i.e. 1.5 px.
+        assert!((8192.0 * gain - 1.5).abs() < 0.01);
+        // A pointer reporting 4 counts per millimetre gets 3 px per count.
+        assert!((relative_axis_gain(4, px_per_mm) - 3.0).abs() < 0.001);
     }
 }
