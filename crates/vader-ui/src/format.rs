@@ -70,6 +70,7 @@ pub fn detect_flavor(name: &str) -> IsoFlavor {
         "slackware",
         "oracle",
         "alpine",
+        "systemrescue",
         "endless",
         "mx",
         "antiX",
@@ -161,6 +162,10 @@ mod tests {
         );
         assert_eq!(
             detect_flavor("elementaryos-8.1-stable-amd64.iso"),
+            IsoFlavor::Linux
+        );
+        assert_eq!(
+            detect_flavor("systemrescue-13.04-amd64.iso"),
             IsoFlavor::Linux
         );
         assert_eq!(detect_flavor("mystery.iso"), IsoFlavor::Other);

@@ -256,10 +256,34 @@ pub fn plan<V: IsoView>(volume: &mut V, ctx: &ProfileContext<'_>) -> Result<Boot
     // device-mapper mapping created by the injected udev rule.
     if volume.has_file("/arch/boot/x86_64/vmlinuz-linux")? {
         if volume.has_file("/arch/boot/x86_64/initramfs-linux.img")? {
-            return Ok(archiso_plan(ctx, table));
+            return Ok(archiso_plan(
+                ctx,
+                table,
+                "/arch/boot/x86_64/vmlinuz-linux",
+                "/arch/boot/x86_64/initramfs-linux.img",
+                "archisobasedir=arch archisodevice=/dev/mapper/vader quiet",
+            ));
         }
         return Err(PlanError::Unsupported(
             "Arch ISO initrd not found in the ISO",
+        ));
+    }
+
+    // SystemRescue is built with archiso under a `sysresccd` basedir. Its
+    // initrd ships ntfs3, dm-mod and dmsetup, so the same injected udev helper
+    // exposes the ISO as /dev/mapper/vader; only paths and the basedir differ.
+    if volume.has_file("/sysresccd/boot/x86_64/vmlinuz")? {
+        if !volume.has_file("/sysresccd/boot/x86_64/sysresccd.img")? {
+            return Err(PlanError::Unsupported(
+                "SystemRescue initrd not found in the ISO",
+            ));
+        }
+        return Ok(archiso_plan(
+            ctx,
+            table,
+            "/sysresccd/boot/x86_64/vmlinuz",
+            "/sysresccd/boot/x86_64/sysresccd.img",
+            "archisobasedir=sysresccd archisodevice=/dev/mapper/vader iomem=relaxed quiet",
         ));
     }
 
@@ -453,12 +477,18 @@ fn dracut_plan(initrd: &str, label: &str, ctx: &ProfileContext<'_>, table: &str)
     }
 }
 
-fn archiso_plan(ctx: &ProfileContext<'_>, table: &str) -> BootPlan {
+fn archiso_plan(
+    ctx: &ProfileContext<'_>,
+    table: &str,
+    kernel: &str,
+    initrd: &str,
+    cmdline: &str,
+) -> BootPlan {
     BootPlan {
         family: Family::Archiso,
-        kernel: String::from("/arch/boot/x86_64/vmlinuz-linux"),
-        initrd: String::from("/arch/boot/x86_64/initramfs-linux.img"),
-        cmdline: String::from("archisobasedir=arch archisodevice=/dev/mapper/vader quiet"),
+        kernel: String::from(kernel),
+        initrd: String::from(initrd),
+        cmdline: String::from(cmdline),
         files: udev_dm_files(ctx, table),
     }
 }
@@ -1197,6 +1227,43 @@ mod tests {
     }
 
     #[test]
+    fn plans_systemrescue_archiso_images() {
+        let mut tree = MockTree::new(
+            "RESCUE1304",
+            &[
+                "/sysresccd/.imageinfo",
+                "/sysresccd/VERSION",
+                "/sysresccd/boot/x86_64/vmlinuz",
+                "/sysresccd/boot/x86_64/sysresccd.img",
+                "/sysresccd/boot/intel_ucode.img",
+                "/sysresccd/boot/amd_ucode.img",
+            ],
+        );
+        let plan = plan(&mut tree, &ctx()).unwrap();
+        assert_eq!(plan.family, Family::Archiso);
+        assert_eq!(plan.kernel, "/sysresccd/boot/x86_64/vmlinuz");
+        assert_eq!(plan.initrd, "/sysresccd/boot/x86_64/sysresccd.img");
+        assert_eq!(
+            plan.cmdline,
+            "archisobasedir=sysresccd archisodevice=/dev/mapper/vader iomem=relaxed quiet"
+        );
+        assert_eq!(plan.files.len(), 2);
+
+        let rules = file(&plan, "usr/lib/udev/rules.d/99-vader.rules");
+        assert_eq!(rules.mode, 0o644);
+        let rules = String::from_utf8(rules.data.clone()).unwrap();
+        assert!(rules.contains("SUBSYSTEM==\"block\""));
+        assert!(rules.contains(&format!("ENV{{ID_FS_UUID}}==\"{UUID}\"")));
+        assert!(rules.contains("RUN+=\"/usr/bin/vader-dm\""));
+
+        let helper = file(&plan, "usr/bin/vader-dm");
+        assert_eq!(helper.mode, 0o755);
+        let helper = String::from_utf8(helper.data.clone()).unwrap();
+        assert!(helper.contains(TABLE));
+        assert!(helper.contains("dmsetup create vader"));
+    }
+
+    #[test]
     fn rejects_arch_iso_without_initrd() {
         let mut tree = MockTree::new("ARCH_202612", &["/arch/boot/x86_64/vmlinuz-linux"]);
         assert_eq!(
@@ -1522,6 +1589,17 @@ mod tests {
             format!("{UUID}\n").into_bytes()
         );
         assert_eq!(file(&plan, "vader.iso").data, b"proxmox-ve_9.3-1.iso\n");
+    }
+
+    #[test]
+    fn rejects_systemrescue_iso_without_initrd() {
+        let mut tree = MockTree::new("RESCUE1304", &["/sysresccd/boot/x86_64/vmlinuz"]);
+        assert_eq!(
+            plan(&mut tree, &ctx()),
+            Err(PlanError::Unsupported(
+                "SystemRescue initrd not found in the ISO"
+            ))
+        );
     }
 
     #[test]

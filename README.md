@@ -45,6 +45,7 @@ A booted example:
 | --- | --- |
 | Ubuntu / elementary OS (casper) | Ubuntu 22.04.5, 24.04.4, 26.04.1; elementary OS 8.1; Rescuezilla 2.6.2 |
 | Arch Linux (archiso) | Arch Linux 2026.12.01 |
+| SystemRescue (archiso) | SystemRescue 13.04 amd64 |
 | Alpine Linux standard install (mkinitfs) | Alpine Linux 3.25.1 standard x86_64 |
 | Fedora live (dracut) | Fedora Workstation Live 45-1.4 |
 | CentOS Stream installer (anaconda) | CentOS Stream 9, CentOS Stream 10 |
@@ -267,10 +268,10 @@ python3 tools/qemu.py stop
   device-mapper linear table from the ISO file's NTFS extents, exposes the
   initrd through `EFI_LOAD_FILE2_PROTOCOL`, and starts the kernel with an
   injected `newc` cpio archive. Profiles cover casper live images, Arch Linux
-  archiso media, Alpine Linux standard install media, Fedora dracut live
-  images, Anaconda installer media, the Debian installer, Kali's simple-cdd
-  installer, Debian live-boot images, and Proxmox VE. For Debian live-boot
-  images (for example GParted Live), the
+  and SystemRescue archiso media, Alpine Linux standard install media, Fedora
+  dracut live images, Anaconda installer media, the Debian installer, Kali's
+  simple-cdd installer, Debian live-boot images, and Proxmox VE. For Debian
+  live-boot images (for example GParted Live), the
   initrd already contains `dmsetup` and `dm-mod`; a hook
   sourced by `live-boot` creates the `vader` mapping, and the command line
   names it explicitly with `live-media=/dev/mapper/vader` because live-boot's
@@ -327,6 +328,9 @@ python3 tools/qemu.py stop
 - The Alpine Linux standard profile is verified with Alpine 3.25.1 and requires
   the ISO layout with `/boot/modloop-lts` (XZ-compressed SquashFS) containing
   `ntfs3.ko` for the matching `lts` kernel.
+- The SystemRescue profile is verified with SystemRescue 13.04 amd64. It loads
+  the main `sysresccd.img` initrd; the separate Intel/AMD CPU microcode initrds
+  are not loaded.
 
 ## Workspace
 
