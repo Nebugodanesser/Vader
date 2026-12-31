@@ -47,6 +47,7 @@ A booted example:
 | Fedora live (dracut) | Fedora Workstation Live 45-1.4 |
 | CentOS Stream installer (anaconda) | CentOS Stream 9, CentOS Stream 10 |
 | Debian installer | Debian 12.0.0 netinst, 13.8.0 netinst |
+| Kali Linux installer (simple-cdd) | Kali Linux 2026.4 installer amd64 |
 | Debian live (live-boot) | GParted Live 1.8.1-6 amd64; Clonezilla Live 3.3.5-12 amd64 |
 | Proxmox VE installer | Proxmox VE 9.3-1 |
 | Windows (virtual CD-ROM + WinPE helper) | Windows 8.1, Windows 10 22H2, Windows 11 |
@@ -265,9 +266,9 @@ python3 tools/qemu.py stop
   initrd through `EFI_LOAD_FILE2_PROTOCOL`, and starts the kernel with an
   injected `newc` cpio archive. Profiles cover casper live images, Arch Linux
   archiso media, Fedora dracut live images, Anaconda installer media, the
-  Debian installer, Debian live-boot images, and Proxmox VE. For Debian
-  live-boot images (for example GParted Live), the initrd already contains
-  `dmsetup` and `dm-mod`; a hook
+  Debian installer, Kali's simple-cdd installer, Debian live-boot images, and
+  Proxmox VE. For Debian live-boot images (for example GParted Live), the
+  initrd already contains `dmsetup` and `dm-mod`; a hook
   sourced by `live-boot` creates the `vader` mapping, and the command line
   names it explicitly with `live-media=/dev/mapper/vader` because live-boot's
   automatic scan skips `dm-*` devices.

@@ -66,6 +66,8 @@ pub enum Family {
     Anaconda,
     /// Debian installer images using `cdrom-detect`.
     Debian,
+    /// Kali Linux installer images built with simple-cdd.
+    Kali,
     /// Proxmox VE installer images using a custom initrd that scans for a
     /// matching ISO volume.
     Proxmox,
@@ -242,11 +244,33 @@ pub fn plan<V: IsoView>(volume: &mut V, ctx: &ProfileContext<'_>) -> Result<Boot
         return Ok(debian_live_plan(ctx, table));
     }
 
-    // Debian installer images (netinst and full CDs).
+    // Debian installer images (netinst and full CDs) and Kali's simple-cdd
+    // installer, which shares the same initrd machinery but needs its own
+    // preseed and profile selection on the kernel command line.
     if volume.has_file("/install.amd/vmlinuz")? {
         for initrd in ["/install.amd/initrd.gz", "/install.amd/initrd"] {
             if volume.has_file(initrd)? {
-                return debian_plan(volume, initrd, ctx, table);
+                if volume.has_file("/simple-cdd/default.preseed")?
+                    && volume.has_file("/simple-cdd/kali.preseed")?
+                {
+                    return debian_plan(
+                        volume,
+                        initrd,
+                        ctx,
+                        table,
+                        Family::Kali,
+                        "net.ifnames=0 preseed/file=/cdrom/simple-cdd/default.preseed \
+                         simple-cdd/profiles=kali,offline desktop=xfce vga=788 --- quiet",
+                    );
+                }
+                return debian_plan(
+                    volume,
+                    initrd,
+                    ctx,
+                    table,
+                    Family::Debian,
+                    "vga=788 --- quiet",
+                );
             }
         }
         return Err(PlanError::Unsupported(
@@ -448,6 +472,8 @@ fn debian_plan<V: IsoView>(
     initrd: &str,
     ctx: &ProfileContext<'_>,
     table: &str,
+    family: Family,
+    cmdline: &str,
 ) -> Result<BootPlan, PlanError> {
     let md_udeb = find_udeb(
         volume,
@@ -528,10 +554,10 @@ fn debian_plan<V: IsoView>(
         ),
     ];
     Ok(BootPlan {
-        family: Family::Debian,
+        family,
         kernel: String::from("/install.amd/vmlinuz"),
         initrd: String::from(initrd),
-        cmdline: String::from("vga=788 --- quiet"),
+        cmdline: String::from(cmdline),
         files,
     })
 }
@@ -1103,6 +1129,31 @@ mod tests {
             assert!(script.contains("ln -sf \"../${DEV##*/}\" /dev/mapper/vader"));
             assert!(script.contains("udevadm settle"));
         }
+    }
+
+    #[test]
+    fn plans_kali_installer_images() {
+        let mut tree = deb_tree(
+            "./lib/modules/6.12.117+kali-amd64/kernel/drivers/md/dm-mod.ko",
+            b"module-bytes",
+        );
+        tree.label = String::from("Kali Linux amd64 1");
+        tree.add("/simple-cdd/default.preseed", b"preseed\n".to_vec());
+        tree.add("/simple-cdd/kali.preseed", b"kali preseed\n".to_vec());
+
+        let plan = plan(&mut tree, &ctx()).unwrap();
+        assert_eq!(plan.family, Family::Kali);
+        assert_eq!(plan.kernel, "/install.amd/vmlinuz");
+        assert_eq!(plan.initrd, "/install.amd/initrd.gz");
+        assert_eq!(
+            plan.cmdline,
+            "net.ifnames=0 preseed/file=/cdrom/simple-cdd/default.preseed \
+             simple-cdd/profiles=kali,offline desktop=xfce vga=788 --- quiet"
+        );
+        assert_eq!(file(&plan, "vader/dm-mod.ko").data, b"module-bytes");
+        assert!(file(&plan, "usr/lib/debian-installer-startup.d/S70vader")
+            .data
+            .starts_with(b"#!/bin/sh\n"));
     }
 
     #[test]
