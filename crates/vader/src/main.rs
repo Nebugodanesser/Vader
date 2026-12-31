@@ -171,6 +171,7 @@ fn run() -> uefi::Result<()> {
     log::line(&format!(
         "input: {relative_pointers} relative, {absolute_pointers} absolute pointer(s)"
     ));
+    log::line(&format!("input: {}", input.pointer_summary()));
     log::debug_line(&format!(
         "vader: pointer devices: {relative_pointers} relative, {absolute_pointers} absolute"
     ));

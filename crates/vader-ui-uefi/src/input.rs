@@ -1,9 +1,11 @@
 //! Keyboard, relative mouse and absolute pointer input for UEFI.
 
+use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::result::Result;
 use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams, ScopedProtocol};
-use uefi::proto::console::pointer::{AbsolutePointer, Pointer};
+use uefi::proto::console::pointer::{AbsolutePointer, AbsolutePointerMode, Pointer};
 use uefi::proto::console::text::{Input, Key as UefiKey, ScanCode};
 use uefi::proto::ProtocolPointer;
 use uefi::Handle;
@@ -33,6 +35,36 @@ pub struct PointerState {
 struct AbsoluteSlot {
     proto: ScopedProtocol<AbsolutePointer>,
     last: Option<(u64, u64, bool)>,
+    min_x: u64,
+    min_y: u64,
+    max_x: u64,
+    max_y: u64,
+    usable: bool,
+}
+
+/// Some firmware advertises a degenerate absolute pointer (for example a
+/// `0..1` range or an all-zero mode) on the console splitter handle. Mapping
+/// that onto the screen only produces the screen edges, so ignore it and let
+/// relative pointers move the cursor.
+fn absolute_range_usable(mode: &AbsolutePointerMode) -> bool {
+    mode.absolute_max_x.saturating_sub(mode.absolute_min_x) > 1
+        && mode.absolute_max_y.saturating_sub(mode.absolute_min_y) > 1
+}
+
+impl AbsoluteSlot {
+    fn new(proto: ScopedProtocol<AbsolutePointer>) -> Self {
+        let mode = *proto.mode();
+        let usable = absolute_range_usable(&mode);
+        Self {
+            proto,
+            last: None,
+            min_x: mode.absolute_min_x,
+            min_y: mode.absolute_min_y,
+            max_x: mode.absolute_max_x,
+            max_y: mode.absolute_max_y,
+            usable,
+        }
+    }
 }
 
 /// All discovered human-interface devices plus cursor state.
@@ -79,10 +111,7 @@ impl InputDevices {
             }
             if let Some(mut p) = open_shared::<AbsolutePointer>(handle) {
                 let _ = p.reset(false);
-                absolute.push(AbsoluteSlot {
-                    proto: p,
-                    last: None,
-                });
+                absolute.push(AbsoluteSlot::new(p));
             }
         } else {
             if let Ok(handles) = boot::find_handles::<Pointer>() {
@@ -97,10 +126,7 @@ impl InputDevices {
                 for handle in handles {
                     if let Some(mut p) = open_shared::<AbsolutePointer>(handle) {
                         let _ = p.reset(false);
-                        absolute.push(AbsoluteSlot {
-                            proto: p,
-                            last: None,
-                        });
+                        absolute.push(AbsoluteSlot::new(p));
                     }
                 }
             }
@@ -126,6 +152,31 @@ impl InputDevices {
     /// Number of opened relative and absolute pointer devices.
     pub fn pointer_counts(&self) -> (usize, usize) {
         (self.pointers.len(), self.absolute.len())
+    }
+
+    /// Human-readable pointer modes for the persistent boot log.
+    pub fn pointer_summary(&self) -> String {
+        let mut summary = format!("relative {}", self.pointers.len());
+        for (index, pointer) in self.pointers.iter().enumerate() {
+            let mode = pointer.mode();
+            summary.push_str(&format!(
+                " [{}: resolution {}x{}]",
+                index, mode.resolution_x, mode.resolution_y
+            ));
+        }
+        summary.push_str(&format!("; absolute {}", self.absolute.len()));
+        for (index, slot) in self.absolute.iter().enumerate() {
+            summary.push_str(&format!(
+                " [{}: {}..{} x {}..{}, {}]",
+                index,
+                slot.min_x,
+                slot.max_x,
+                slot.min_y,
+                slot.max_y,
+                if slot.usable { "used" } else { "ignored" }
+            ));
+        }
+        summary
     }
 
     pub fn pointer(&self) -> PointerState {
@@ -198,6 +249,9 @@ impl InputDevices {
         // tablet reading would immediately pull the cursor back after a
         // relative mouse moved it.
         for slot in self.absolute.iter_mut() {
+            if !slot.usable {
+                continue;
+            }
             let left = slot.proto.read_state().ok().flatten().map(|state| {
                 let left = state.active_buttons & 1 != 0;
                 (state.current_x, state.current_y, left)
@@ -210,19 +264,13 @@ impl InputDevices {
                 continue;
             }
             slot.last = Some(sample);
-            let mode = slot.proto.mode();
-            let span_x = mode
-                .absolute_max_x
-                .saturating_sub(mode.absolute_min_x)
-                .max(1) as i64;
-            let span_y = mode
-                .absolute_max_y
-                .saturating_sub(mode.absolute_min_y)
-                .max(1) as i64;
-            let rel_x = (raw_x as i64 - mode.absolute_min_x as i64).clamp(0, span_x);
-            let rel_y = (raw_y as i64 - mode.absolute_min_y as i64).clamp(0, span_y);
-            let x = ((rel_x * (self.screen.width.saturating_sub(1) as i64)) / span_x) as i32;
-            let y = ((rel_y * (self.screen.height.saturating_sub(1) as i64)) / span_y) as i32;
+            let span_x = (slot.max_x - slot.min_x) as u128;
+            let span_y = (slot.max_y - slot.min_y) as u128;
+            let rel_x = raw_x.clamp(slot.min_x, slot.max_x) - slot.min_x;
+            let rel_y = raw_y.clamp(slot.min_y, slot.max_y) - slot.min_y;
+            let x = ((rel_x as u128 * self.screen.width.saturating_sub(1) as u128) / span_x) as i32;
+            let y =
+                ((rel_y as u128 * self.screen.height.saturating_sub(1) as u128) / span_y) as i32;
             let new = Point::new(x, y);
             if new != self.cursor {
                 self.cursor = new;
@@ -310,5 +358,17 @@ mod tests {
             map_key(UefiKey::Printable('d'.try_into().unwrap())),
             Some(Key::Character('d'))
         );
+    }
+
+    #[test]
+    fn rejects_degenerate_absolute_pointer_ranges() {
+        let mut mode = AbsolutePointerMode::default();
+        assert!(!absolute_range_usable(&mode));
+        mode.absolute_max_x = 1;
+        mode.absolute_max_y = 1;
+        assert!(!absolute_range_usable(&mode));
+        mode.absolute_max_x = 0x7FFF;
+        mode.absolute_max_y = 0x7FFF;
+        assert!(absolute_range_usable(&mode));
     }
 }
