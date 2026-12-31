@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 use vader_iso::{Error as IsoError, IsoImage, ReadAt};
 
 use crate::deb;
+use crate::squashfs;
 
 /// Permission bits for generated configuration files.
 const FILE_MODE: u32 = 0o644;
@@ -73,6 +74,8 @@ pub enum Family {
     Proxmox,
     /// Debian live images (live-boot) with a `/live` directory.
     DebianLive,
+    /// Alpine Linux standard install media using mkinitfs and a modloop.
+    Alpine,
 }
 
 /// Host-side inputs needed to describe how the ISO is exposed to the kernel.
@@ -109,6 +112,8 @@ pub enum PlanError {
     Iso(IsoError),
     /// Reading a helper package from the ISO's package pool failed.
     Package(deb::Error),
+    /// Reading a helper file from an embedded SquashFS image failed.
+    Squashfs(squashfs::Error),
 }
 
 impl From<IsoError> for PlanError {
@@ -123,6 +128,12 @@ impl From<deb::Error> for PlanError {
     }
 }
 
+impl From<squashfs::Error> for PlanError {
+    fn from(err: squashfs::Error) -> Self {
+        PlanError::Squashfs(err)
+    }
+}
+
 /// Minimal view of an ISO volume needed for profile detection.
 pub trait IsoView {
     /// Volume label from the primary volume descriptor.
@@ -133,6 +144,23 @@ pub trait IsoView {
     fn list_dir(&mut self, path: &str) -> Result<Vec<String>, IsoError>;
     /// Read a regular file into memory.
     fn read_file(&mut self, path: &str) -> Result<Vec<u8>, IsoError>;
+    /// Read `len` bytes of a regular file starting at `offset`.
+    ///
+    /// Implementations backed by a real ISO override this to avoid loading
+    /// large files such as Alpine's modloop into memory as a whole.
+    fn read_file_range(
+        &mut self,
+        path: &str,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, IsoError> {
+        let data = self.read_file(path)?;
+        let start = usize::try_from(offset).map_err(|_| IsoError::InvalidArgument)?;
+        let end = start.checked_add(len).ok_or(IsoError::InvalidArgument)?;
+        data.get(start..end)
+            .map(|slice| slice.to_vec())
+            .ok_or(IsoError::InvalidArgument)
+    }
 }
 
 impl<R: ReadAt> IsoView for IsoImage<R> {
@@ -164,6 +192,30 @@ impl<R: ReadAt> IsoView for IsoImage<R> {
             return Err(IsoError::InvalidArgument);
         }
         IsoImage::read_file(self, &entry)
+    }
+
+    fn read_file_range(
+        &mut self,
+        path: &str,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<u8>, IsoError> {
+        let entry = self.lookup(path)?.ok_or(IsoError::InvalidArgument)?;
+        if entry.is_dir {
+            return Err(IsoError::InvalidArgument);
+        }
+        let end = offset
+            .checked_add(len as u64)
+            .ok_or(IsoError::InvalidArgument)?;
+        if end > entry.size {
+            return Err(IsoError::InvalidArgument);
+        }
+        let mut data = vec![0u8; len];
+        let read = self.read_file_at(&entry, offset, &mut data)?;
+        if read != len {
+            return Err(IsoError::Corrupt("truncated file data"));
+        }
+        Ok(data)
     }
 }
 
@@ -219,6 +271,22 @@ pub fn plan<V: IsoView>(volume: &mut V, ctx: &ProfileContext<'_>) -> Result<Boot
                 return Ok(anaconda_plan(initrd, label, ctx, table));
             }
         }
+    }
+
+    // Alpine Linux standard install media (mkinitfs + modloop). The initrd
+    // has no ntfs3 module, so Vader extracts it from the ISO's modloop and uses
+    // an injected rdinit wrapper to attach the ISO to a loop device before
+    // Alpine's own init script scans for its boot repository.
+    if volume.has_file("/.alpine-release")? && volume.has_file("/boot/vmlinuz-lts")? {
+        if !volume.has_file("/boot/initramfs-lts")? {
+            return Err(PlanError::Unsupported("Alpine initrd not found in the ISO"));
+        }
+        if !volume.has_file("/boot/modloop-lts")? {
+            return Err(PlanError::Unsupported(
+                "Alpine modloop not found in the ISO",
+            ));
+        }
+        return alpine_plan(volume, ctx);
     }
 
     // Proxmox VE installer images. Their initrd has no dmsetup, so the
@@ -632,6 +700,139 @@ fi
             hook.into_bytes(),
         )],
     }
+}
+
+/// Plan for Alpine Linux standard install media.
+///
+/// Alpine's initrd uses mdev and `nlplug-findfs` instead of udev, and ships
+/// neither `dmsetup` nor `ntfs3`. Vader therefore extracts `ntfs3.ko` from the
+/// ISO's `modloop-lts` SquashFS image and injects an `rdinit` wrapper that
+/// mounts the NTFS volume, attaches the ISO to `/dev/loop0`, and then hands
+/// control to Alpine's original `/init`.
+fn alpine_plan<V: IsoView>(
+    volume: &mut V,
+    ctx: &ProfileContext<'_>,
+) -> Result<BootPlan, PlanError> {
+    let version = alpine_kernel_version(volume)?;
+    let module_path = format!("modules/{version}/kernel/fs/ntfs3/ntfs3.ko");
+    let ntfs3 = squashfs::extract_file(volume, "/boot/modloop-lts", &module_path)?;
+
+    let script = r#"#!/bin/sh
+# Generated by Vader: expose the selected ISO as a loop block device so Alpine's
+# own initrd finds its boot repository and modloop.
+PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export PATH
+BB=/bin/busybox
+
+$BB mkdir -p /vader-dev /vader-ntfs /vader-sys
+$BB mount -t devtmpfs devtmpfs /vader-dev
+if [ ! -c /vader-dev/null ]; then
+    echo "Vader: cannot mount devtmpfs"
+    exec /bin/sh
+fi
+$BB mount -t sysfs sysfs /vader-sys 2>/dev/null || true
+
+if ! $BB insmod /vader/ntfs3.ko; then
+    echo "Vader: cannot load ntfs3 from the Alpine modloop"
+    exec /bin/sh
+fi
+
+# Alpine's /init normally loads these from the initrd after starting; do it
+# early so the USB/NVMe/SATA volume containing the data partition exists.
+$BB modprobe -a loop xhci-pci ehci-pci ohci-pci uhci-hcd usb-storage uas sd_mod scsi_mod ahci nvme 2>/dev/null || true
+i=0
+while [ ! -b /vader-dev/loop0 ] && [ "$i" -lt 10 ]; do
+    i=$((i + 1))
+    $BB sleep 1
+done
+if [ ! -b /vader-dev/loop0 ]; then
+    echo "Vader: loop device is not available"
+    exec /bin/sh
+fi
+
+UUID=$($BB cat /vader.uuid)
+ISO=$($BB cat /vader.iso)
+NTFS=
+try=0
+while [ -z "$NTFS" ] && [ "$try" -lt 30 ]; do
+    for dev in /vader-dev/hd* /vader-dev/sd* /vader-dev/vd* /vader-dev/xvd* /vader-dev/nvme* /vader-dev/mmcblk*; do
+        [ -b "$dev" ] || continue
+        case "$dev" in
+            *[0-9]) ;;
+            *) continue ;;
+        esac
+        if $BB mount -t ntfs3 -o ro "$dev" /vader-ntfs 2>/dev/null ||
+           $BB mount -t ntfs3 -o ro,force "$dev" /vader-ntfs 2>/dev/null; then
+            if [ -f "/vader-ntfs/$ISO" ]; then
+                NTFS="$dev"
+                break
+            fi
+            $BB umount /vader-ntfs 2>/dev/null || true
+        fi
+    done
+    [ -n "$NTFS" ] || { try=$((try + 1)); $BB sleep 1; }
+done
+
+if [ -z "$NTFS" ]; then
+    echo "Vader: NTFS volume $UUID containing $ISO was not found"
+    exec /bin/sh
+fi
+
+if ! $BB losetup /vader-dev/loop0 "/vader-ntfs/$ISO"; then
+    echo "Vader: cannot attach $ISO to /dev/loop0"
+    exec /bin/sh
+fi
+
+$BB umount /vader-ntfs 2>/dev/null || true
+$BB umount /vader-sys 2>/dev/null || true
+$BB umount /vader-dev 2>/dev/null || true
+exec /init
+"#;
+
+    Ok(BootPlan {
+        family: Family::Alpine,
+        kernel: String::from("/boot/vmlinuz-lts"),
+        initrd: String::from("/boot/initramfs-lts"),
+        cmdline: String::from("modules=loop,squashfs,sd-mod,usb-storage quiet rdinit=/vader-init"),
+        files: vec![
+            InjectedFile::dir("vader", DIR_MODE),
+            InjectedFile::file("vader/ntfs3.ko", FILE_MODE, ntfs3),
+            InjectedFile::file("vader-init", SCRIPT_MODE, script.as_bytes().to_vec()),
+            InjectedFile::file(
+                "vader.uuid",
+                FILE_MODE,
+                format!("{}\n", ctx.ntfs_uuid).into_bytes(),
+            ),
+            InjectedFile::file(
+                "vader.iso",
+                FILE_MODE,
+                format!("{}\n", ctx.iso_name).into_bytes(),
+            ),
+        ],
+    })
+}
+
+/// Read the Alpine kernel version from the boot directory's System.map or
+/// config file, which matches the versioned directory inside modloop.
+fn alpine_kernel_version<V: IsoView>(volume: &mut V) -> Result<String, PlanError> {
+    let mut names = volume.list_dir("/boot")?;
+    names.sort();
+    for prefix in ["System.map-", "config-"] {
+        for name in &names {
+            if let Some(version) = name.strip_prefix(prefix) {
+                let valid = !version.is_empty()
+                    && version.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+')
+                    });
+                if valid {
+                    return Ok(String::from(version));
+                }
+            }
+        }
+    }
+    Err(PlanError::Unsupported(
+        "Alpine ISO has no kernel version file in /boot",
+    ))
 }
 
 /// Plan for Proxmox VE installer images.
@@ -1210,6 +1411,80 @@ mod tests {
         assert!(script.contains(&format!("PART=/dev/disk/by-uuid/{UUID}")));
         assert!(script.contains("ln -sf \"../${DEV##*/}\" /dev/mapper/vader"));
         assert!(script.contains("udevadm settle"));
+    }
+
+    #[test]
+    fn plans_alpine_standard_images() {
+        let module_data: Vec<u8> = (0..5000u32).map(|i| (i % 239) as u8).collect();
+        let modloop = crate::squashfs::test_util::single_file_image(&module_data, false);
+        let mut tree = MockTree::new(
+            "alpine-std 3.25.1 x86_64",
+            &[
+                "/.alpine-release",
+                "/boot/vmlinuz-lts",
+                "/boot/initramfs-lts",
+                "/boot/modloop-lts",
+                "/boot/System.map-7.3.9-0-lts",
+            ],
+        );
+        tree.add("/boot/modloop-lts", modloop);
+        let ctx = ProfileContext {
+            ntfs_uuid: UUID,
+            dm_table: TABLE,
+            iso_name: "alpine-standard-3.25.1-x86_64.iso",
+        };
+        let plan = plan(&mut tree, &ctx).unwrap();
+        assert_eq!(plan.family, Family::Alpine);
+        assert_eq!(plan.kernel, "/boot/vmlinuz-lts");
+        assert_eq!(plan.initrd, "/boot/initramfs-lts");
+        assert_eq!(
+            plan.cmdline,
+            "modules=loop,squashfs,sd-mod,usb-storage quiet rdinit=/vader-init"
+        );
+
+        let dir = file(&plan, "vader");
+        assert!(dir.is_dir);
+        assert_eq!(dir.mode, 0o755);
+        assert_eq!(file(&plan, "vader/ntfs3.ko").data, module_data);
+
+        let init = file(&plan, "vader-init");
+        assert_eq!(init.mode, 0o755);
+        let script = String::from_utf8(init.data.clone()).unwrap();
+        assert!(script.starts_with("#!/bin/sh\n"));
+        assert!(script.contains("mount -t devtmpfs devtmpfs /vader-dev"));
+        assert!(script.contains("insmod /vader/ntfs3.ko"));
+        assert!(script.contains("modprobe -a loop xhci-pci ehci-pci"));
+        assert!(script.contains("$BB umount /vader-sys"));
+        assert!(script.contains("mount -t ntfs3 -o ro \"$dev\" /vader-ntfs"));
+        assert!(script.contains("losetup /vader-dev/loop0 \"/vader-ntfs/$ISO\""));
+        assert!(script.ends_with("exec /init\n"));
+
+        assert_eq!(
+            file(&plan, "vader.uuid").data,
+            format!("{UUID}\n").into_bytes()
+        );
+        assert_eq!(
+            file(&plan, "vader.iso").data,
+            b"alpine-standard-3.25.1-x86_64.iso\n"
+        );
+    }
+
+    #[test]
+    fn rejects_alpine_iso_without_modloop() {
+        let mut tree = MockTree::new(
+            "alpine-std 3.25.1 x86_64",
+            &[
+                "/.alpine-release",
+                "/boot/vmlinuz-lts",
+                "/boot/initramfs-lts",
+            ],
+        );
+        assert_eq!(
+            plan(&mut tree, &ctx()),
+            Err(PlanError::Unsupported(
+                "Alpine modloop not found in the ISO"
+            ))
+        );
     }
 
     #[test]

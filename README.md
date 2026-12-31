@@ -26,10 +26,11 @@ or external bootloader.
   [Diagnostics and boot log](#diagnostics-and-boot-log)).
 - **Linux boot** by loading the kernel from the ISO, exposing the ISO's NTFS
   extents through device-mapper, and appending distro-specific setup files to
-  the initrd. Proxmox VE images use an injected `rdinit` wrapper that attaches
-  the ISO to a loop device through the initrd's `ntfs3` driver. Debian
-  live-boot images (such as GParted Live) get the mapping from a hook and boot
-  with `live-media=/dev/mapper/vader`.
+  the initrd. Proxmox VE and Alpine Linux images use an injected `rdinit`
+  wrapper that attaches the ISO to a loop device; Alpine's `ntfs3` module is
+  extracted from the ISO's SquashFS modloop. Debian live-boot images (such as
+  GParted Live) get the mapping from a hook and boot with
+  `live-media=/dev/mapper/vader`.
 - **Windows boot** by exposing the ISO as a virtual read-only El Torito
   CD-ROM, plus a pure-Rust WinPE helper that mounts the original ISO inside
   Windows Setup so `install.wim` / `install.esd` is visible to the installer.
@@ -44,6 +45,7 @@ A booted example:
 | --- | --- |
 | Ubuntu / elementary OS (casper) | Ubuntu 22.04.5, 24.04.4, 26.04.1; elementary OS 8.1; Rescuezilla 2.6.2 |
 | Arch Linux (archiso) | Arch Linux 2026.12.01 |
+| Alpine Linux standard install (mkinitfs) | Alpine Linux 3.25.1 standard x86_64 |
 | Fedora live (dracut) | Fedora Workstation Live 45-1.4 |
 | CentOS Stream installer (anaconda) | CentOS Stream 9, CentOS Stream 10 |
 | Debian installer | Debian 12.0.0 netinst, 13.8.0 netinst |
@@ -265,9 +267,10 @@ python3 tools/qemu.py stop
   device-mapper linear table from the ISO file's NTFS extents, exposes the
   initrd through `EFI_LOAD_FILE2_PROTOCOL`, and starts the kernel with an
   injected `newc` cpio archive. Profiles cover casper live images, Arch Linux
-  archiso media, Fedora dracut live images, Anaconda installer media, the
-  Debian installer, Kali's simple-cdd installer, Debian live-boot images, and
-  Proxmox VE. For Debian live-boot images (for example GParted Live), the
+  archiso media, Alpine Linux standard install media, Fedora dracut live
+  images, Anaconda installer media, the Debian installer, Kali's simple-cdd
+  installer, Debian live-boot images, and Proxmox VE. For Debian live-boot
+  images (for example GParted Live), the
   initrd already contains `dmsetup` and `dm-mod`; a hook
   sourced by `live-boot` creates the `vader` mapping, and the command line
   names it explicitly with `live-media=/dev/mapper/vader` because live-boot's
@@ -276,7 +279,11 @@ python3 tools/qemu.py stop
   `rdinit=/vader-init`: the wrapper mounts the NTFS volume read-only using the
   initrd's `ntfs3` (or `ntfs`) module, attaches the selected ISO to
   `/dev/loop0`, adds loop devices to Proxmox's own ISO scan, and executes the
-  original `/init`.
+  original `/init`. Alpine Linux's initrd ships no `ntfs3` module, so Vader
+  reads the minimal read-only SquashFS implementation in `vader-boot` to
+  extract `ntfs3.ko` from the ISO's `modloop-lts`, injects it with an
+  `rdinit=/vader-init` wrapper, loads the storage drivers, attaches the ISO to
+  `/dev/loop0`, and then runs Alpine's original `/init`.
 - **Windows boot** (`crates/vader/src/win.rs`, `vader-winpe`): Vader exposes
   the ISO as a virtual SATA CD-ROM (`BlockIO` + `DiskIO`), lets the firmware
   create the El Torito filesystem, substitutes the ISO's
@@ -317,6 +324,9 @@ python3 tools/qemu.py stop
   kernel module (verified with Proxmox VE 9.3-1). With QEMU's `cirrus` VGA,
   Proxmox's graphical installer can fail in Xorg (`ScreenInit failed`); use
   QEMU's default `std` VGA for Proxmox testing.
+- The Alpine Linux standard profile is verified with Alpine 3.25.1 and requires
+  the ISO layout with `/boot/modloop-lts` (XZ-compressed SquashFS) containing
+  `ntfs3.ko` for the matching `lts` kernel.
 
 ## Workspace
 

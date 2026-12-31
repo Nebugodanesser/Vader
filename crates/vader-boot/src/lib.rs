@@ -21,6 +21,7 @@ pub mod cpio;
 pub mod deb;
 pub mod dm;
 pub mod profile;
+pub mod squashfs;
 
 pub use dm::uuid_for_serial;
 pub use profile::{BootPlan, Family, InjectedFile, PlanError, ProfileContext};
