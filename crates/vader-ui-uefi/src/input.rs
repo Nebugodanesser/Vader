@@ -7,6 +7,8 @@ use core::result::Result;
 use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams, ScopedProtocol};
 use uefi::proto::console::pointer::{AbsolutePointer, AbsolutePointerMode, Pointer};
 use uefi::proto::console::text::{Input, Key as UefiKey, ScanCode};
+use uefi::proto::device_path::text::{AllowShortcuts, DisplayOnly};
+use uefi::proto::device_path::DevicePath;
 use uefi::proto::ProtocolPointer;
 use uefi::Handle;
 use vader_ui_core::{Key, Point, PointerButton, Size, UiEvent};
@@ -37,6 +39,33 @@ struct RelativeSlot {
     gain_x: f32,
     gain_y: f32,
     touchpad: bool,
+    path: String,
+}
+
+/// Return the textual device path, or an empty string when it is unavailable.
+fn device_path_text(handle: Handle) -> String {
+    let Some(path) = open_shared::<DevicePath>(handle) else {
+        return String::new();
+    };
+    match path.to_string16(DisplayOnly(true), AllowShortcuts(true)) {
+        Ok(text) => format!("{text}"),
+        Err(_) => String::new(),
+    }
+}
+
+/// Classify a relative pointer. Touchpads often expose no protocol that a
+/// mouse does not, so fall back to the device path: built-in touchpads are
+/// usually PS/2 or I2C HID devices, while external mice are USB.
+fn path_looks_like_touchpad(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    if lower.contains("touchpad") || lower.contains("touch pad") {
+        return true;
+    }
+    !lower.is_empty() && !lower.contains("usb")
+}
+
+fn pointer_is_touchpad(handle: Handle, path: &str) -> bool {
+    supports::<AbsolutePointer>(handle) || path_looks_like_touchpad(path)
 }
 
 /// Pointer `ResolutionX`/`ResolutionY` are counts per millimetre. Console
@@ -66,7 +95,7 @@ fn pointer_px_per_mm(screen_height: u32, touchpad: bool) -> f32 {
 }
 
 impl RelativeSlot {
-    fn new(proto: ScopedProtocol<Pointer>, screen: Size, touchpad: bool) -> Self {
+    fn new(proto: ScopedProtocol<Pointer>, screen: Size, touchpad: bool, path: String) -> Self {
         let mode = *proto.mode();
         let px_per_mm = pointer_px_per_mm(screen.height, touchpad);
         // Some firmware leaves Resolution zero. Fall back to the classic
@@ -88,6 +117,7 @@ impl RelativeSlot {
             gain_x,
             gain_y,
             touchpad,
+            path,
         }
     }
 }
@@ -197,10 +227,9 @@ impl InputDevices {
                 // Initialise the device before polling it. Some firmware
                 // only starts reporting state after Reset.
                 let _ = p.reset(false);
-                // A relative pointer that also implements AbsolutePointer is
-                // a touchpad (or tablet), as opposed to a plain mouse.
-                let touchpad = supports::<AbsolutePointer>(handle);
-                pointers.push(RelativeSlot::new(p, screen, touchpad));
+                let path = device_path_text(handle);
+                let touchpad = pointer_is_touchpad(handle, &path);
+                pointers.push(RelativeSlot::new(p, screen, touchpad, path));
             }
         }
         let relative_opened = pointers.len();
@@ -217,7 +246,7 @@ impl InputDevices {
             if let Some(handle) = splitter {
                 if let Some(mut p) = open_shared::<Pointer>(handle) {
                     let _ = p.reset(false);
-                    pointers.push(RelativeSlot::new(p, screen, false));
+                    pointers.push(RelativeSlot::new(p, screen, false, String::new()));
                     splitter_pointers = true;
                 }
                 if let Some(mut p) = open_shared::<AbsolutePointer>(handle) {
@@ -279,7 +308,7 @@ impl InputDevices {
         for (index, pointer) in self.pointers.iter().enumerate() {
             let mode = pointer.proto.mode();
             summary.push_str(&format!(
-                " [{}: {} resolution {}x{}, gain {:.6}/{:.6}]",
+                " [{}: {} resolution {}x{}, gain {:.6}/{:.6}, path {}]",
                 index,
                 if pointer.touchpad {
                     "touchpad"
@@ -289,7 +318,12 @@ impl InputDevices {
                 mode.resolution_x,
                 mode.resolution_y,
                 pointer.gain_x,
-                pointer.gain_y
+                pointer.gain_y,
+                if pointer.path.is_empty() {
+                    "unknown"
+                } else {
+                    pointer.path.as_str()
+                }
             ));
         }
         summary.push_str(&format!("; absolute {}", self.absolute.len()));
@@ -571,5 +605,20 @@ mod tests {
         // Touchpads get the separate 2x multiplier.
         let touchpad_px_per_mm = pointer_px_per_mm(1080, true);
         assert!((touchpad_px_per_mm - 24.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn classifies_touchpad_by_device_path() {
+        assert!(!path_looks_like_touchpad(
+            "PciRoot(0x0)/Pci(0x14,0x0)/Usb(0x1,0x0)"
+        ));
+        assert!(path_looks_like_touchpad(
+            "PciRoot(0x0)/Pci(0x15,0x0)/Pci(0x0,0x0)"
+        ));
+        assert!(path_looks_like_touchpad("Acpi(PNP0F13,0)"));
+        assert!(path_looks_like_touchpad(
+            "PciRoot(0x0)/Pci(0x14,0x0)/USB(0x2,0x0)/TouchPad(0x0)"
+        ));
+        assert!(!path_looks_like_touchpad(""));
     }
 }
