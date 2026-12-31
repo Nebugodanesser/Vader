@@ -151,6 +151,20 @@ pub(crate) fn plan<V: IsoView>(
         cmdline.push_str("from=");
         cmdline.push_str(ctx.iso_name);
     }
+    // MX Linux and antiX boot from an ISO file on a partition and mount it
+    // through a loop device via their fromiso/iso parameter. Point their init
+    // at the pristine ISO on the Vader NTFS partition instead of the default
+    // /antiX/antiX.iso path, which only exists on the distro's own USB layout.
+    if is_antix_entry(&entry)
+        && !has_cmdline_key(&cmdline, "fromiso")
+        && !has_cmdline_key(&cmdline, "iso")
+    {
+        if !cmdline.is_empty() {
+            cmdline.push(' ');
+        }
+        cmdline.push_str("fromiso=");
+        cmdline.push_str(ctx.iso_name);
+    }
 
     let table = ctx.dm_table.trim_end_matches('\n');
     let mut files = udev_dm_files_with(
@@ -185,6 +199,10 @@ pub(crate) fn plan<V: IsoView>(
 fn is_slax_entry(entry: &BootEntry) -> bool {
     entry.kernel.starts_with("/slax/boot/")
         && basename(&entry.initrd).eq_ignore_ascii_case("initrfs.img")
+}
+
+fn is_antix_entry(entry: &BootEntry) -> bool {
+    entry.kernel.starts_with("/antiX/") || entry.initrd.starts_with("/antiX/")
 }
 
 fn has_cmdline_key(cmdline: &str, key: &str) -> bool {
@@ -1013,6 +1031,45 @@ mod tests {
         assert_eq!(plan.kernel, "/slax/boot/vmlinuz");
         assert_eq!(plan.initrd, "/slax/boot/initrfs.img");
         assert_eq!(plan.cmdline, "from=mystery.iso rdinit=/vader-init");
+    }
+
+    #[test]
+    fn guesses_mx_linux_and_antix_entries_with_fromiso() {
+        let mut tree = Tree::new(
+            "MX",
+            &[
+                "/boot/isolinux/isolinux.cfg",
+                "/antiX/vmlinuz",
+                "/antiX/initrd.gz",
+            ],
+        );
+        tree.add(
+            "/boot/isolinux/isolinux.cfg",
+            b"default live\nlabel live\n kernel /antiX/vmlinuz\n append quiet splasht nosplash init=/lib/sysvinit/init\n initrd /antiX/initrd.gz\n",
+        );
+        let plan = guess_plan(&mut tree).unwrap();
+        assert_eq!(plan.family, Family::Guess);
+        assert_eq!(plan.kernel, "/antiX/vmlinuz");
+        assert_eq!(plan.initrd, "/antiX/initrd.gz");
+        assert_eq!(
+            plan.cmdline,
+            "quiet splasht nosplash init=/lib/sysvinit/init fromiso=mystery.iso rdinit=/vader-init"
+        );
+
+        let mut explicit = Tree::new(
+            "MX",
+            &[
+                "/boot/isolinux/isolinux.cfg",
+                "/antiX/vmlinuz",
+                "/antiX/initrd.gz",
+            ],
+        );
+        explicit.add(
+            "/boot/isolinux/isolinux.cfg",
+            b"label live\n kernel /antiX/vmlinuz\n append quiet fromiso=/custom.iso\n initrd /antiX/initrd.gz\n",
+        );
+        let plan = guess_plan(&mut explicit).unwrap();
+        assert_eq!(plan.cmdline, "quiet fromiso=/custom.iso rdinit=/vader-init");
     }
 
     #[test]
