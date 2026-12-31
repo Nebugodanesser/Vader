@@ -22,6 +22,7 @@ const CONFIG_PATHS: &[&str] = &[
     "/EFI/BOOT/grub.cfg",
     "/grub/grub.cfg",
     "/boot/grub/loopback.cfg",
+    "/slax/boot/grub/entries.cfg",
     "/isolinux/isolinux.cfg",
     "/syslinux/syslinux.cfg",
     "/boot/isolinux/isolinux.cfg",
@@ -51,51 +52,53 @@ const GUESS_INIT: &str = r#"#!/bin/sh
 PATH=/sbin:/bin:/usr/sbin:/usr/bin
 export PATH
 
-mkdir -p /vader-dev /vader-ntfs /vader-sys /vader-proc
-mount -t devtmpfs devtmpfs /vader-dev 2>/dev/null || true
-mount -t sysfs sysfs /vader-sys 2>/dev/null || true
-mount -t proc proc /vader-proc 2>/dev/null || true
+# Keep helper mounts under a single-character top-level directory so Linux
+# Live Kit's "cp -a /??* /m" initramfs transfer does not copy virtual filesystems.
+mkdir -p /v/dev /v/ntfs /v/sys /v/proc
+mount -t devtmpfs devtmpfs /v/dev 2>/dev/null || true
+mount -t sysfs sysfs /v/sys 2>/dev/null || true
+mount -t proc proc /v/proc 2>/dev/null || true
 
 for mod in xhci-pci ehci-pci ohci-pci uhci-hcd usb-storage uas ahci libahci \
-    nvme nvme-core mmc-block sdhci-pci loop ntfs3 ntfs isofs; do
+    nvme nvme-core mmc-block sdhci-pci scsi_mod sd_mod loop ntfs3 ntfs isofs; do
     modprobe -q "$mod" 2>/dev/null || true
 done
 
 MAPPED=0
-if grep -Eq 'ntfs3?$' /vader-proc/filesystems 2>/dev/null; then
+if grep -Eq 'ntfs3?$' /v/proc/filesystems 2>/dev/null; then
     ISO="$(cat /vader.iso 2>/dev/null)"
     NTFS=
     try=0
     while [ -z "$NTFS" ] && [ "$try" -lt 10 ]; do
-        for dev in /vader-dev/hd* /vader-dev/sd* /vader-dev/vd* /vader-dev/xvd* /vader-dev/nvme* /vader-dev/mmcblk*; do
+        for dev in /v/dev/hd* /v/dev/sd* /v/dev/vd* /v/dev/xvd* /v/dev/nvme* /v/dev/mmcblk*; do
             [ -b "$dev" ] || continue
             case "$dev" in
                 *[0-9]) ;;
                 *) continue ;;
             esac
-            if mount -t ntfs3 -o ro "$dev" /vader-ntfs 2>/dev/null ||
-               mount -t ntfs3 -o ro,force "$dev" /vader-ntfs 2>/dev/null ||
-               mount -t ntfs -o ro "$dev" /vader-ntfs 2>/dev/null; then
-                if [ -n "$ISO" ] && [ -f "/vader-ntfs/$ISO" ]; then
+            if mount -t ntfs3 -o ro "$dev" /v/ntfs 2>/dev/null ||
+               mount -t ntfs3 -o ro,force "$dev" /v/ntfs 2>/dev/null ||
+               mount -t ntfs -o ro "$dev" /v/ntfs 2>/dev/null; then
+                if [ -n "$ISO" ] && [ -f "/v/ntfs/$ISO" ]; then
                     NTFS="$dev"
                     break
                 fi
-                umount /vader-ntfs 2>/dev/null || true
+                umount /v/ntfs 2>/dev/null || true
             fi
         done
         [ -n "$NTFS" ] || { try=$((try + 1)); sleep 1; }
     done
 
     if [ -n "$NTFS" ] && command -v losetup >/dev/null 2>&1; then
-        [ -e /vader-dev/loop-control ] || mknod /vader-dev/loop-control c 10 237 2>/dev/null || true
-        [ -e /vader-dev/loop0 ] || mknod /vader-dev/loop0 b 7 0 2>/dev/null || true
-        if losetup /vader-dev/loop0 "/vader-ntfs/$ISO" 2>/dev/null; then
+        [ -e /v/dev/loop-control ] || mknod /v/dev/loop-control c 10 237 2>/dev/null || true
+        [ -e /v/dev/loop0 ] || mknod /v/dev/loop0 b 7 0 2>/dev/null || true
+        if losetup /v/dev/loop0 "/v/ntfs/$ISO" 2>/dev/null; then
             MAPPED=1
         else
             echo "Vader: cannot attach $ISO to /dev/loop0"
         fi
     fi
-    umount /vader-ntfs 2>/dev/null || true
+    umount /v/ntfs 2>/dev/null || true
 fi
 
 if [ "$MAPPED" -eq 0 ]; then
@@ -137,6 +140,18 @@ pub(crate) fn plan<V: IsoView>(
             "no supported or guessable Linux kernel and initrd found on this ISO",
         ))?;
 
+    let mut cmdline = entry.cmdline.clone();
+    // Slax's Live Kit init searches mounted filesystems for its ISO file and
+    // deliberately ignores loop devices. Point it at the ISO file on the NTFS
+    // partition so its own init can mount the image and find /slax/modules.
+    if is_slax_entry(&entry) && !has_cmdline_key(&cmdline, "from") {
+        if !cmdline.is_empty() {
+            cmdline.push(' ');
+        }
+        cmdline.push_str("from=");
+        cmdline.push_str(ctx.iso_name);
+    }
+
     let table = ctx.dm_table.trim_end_matches('\n');
     let mut files = udev_dm_files_with(
         ctx,
@@ -162,8 +177,21 @@ pub(crate) fn plan<V: IsoView>(
         family: Family::Guess,
         kernel: entry.kernel,
         initrd: entry.initrd,
-        cmdline: with_guess_init(&entry.cmdline),
+        cmdline: with_guess_init(&cmdline),
         files,
+    })
+}
+
+fn is_slax_entry(entry: &BootEntry) -> bool {
+    entry.kernel.starts_with("/slax/boot/")
+        && basename(&entry.initrd).eq_ignore_ascii_case("initrfs.img")
+}
+
+fn has_cmdline_key(cmdline: &str, key: &str) -> bool {
+    cmdline.split_whitespace().any(|token| {
+        token
+            .strip_prefix(key)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
     })
 }
 
@@ -556,6 +584,8 @@ fn is_initrd_name(name: &str) -> bool {
     }
     lower.contains("initrd")
         || lower.contains("initramfs")
+        || lower == "initrfs.img"
+        || lower.starts_with("initrfs.")
         || lower == "core.gz"
         || lower == "corepure64.gz"
         || (lower.starts_with("rootfs")
@@ -834,7 +864,9 @@ mod tests {
         let script = String::from_utf8(init.data.clone()).unwrap();
         assert!(script.starts_with("#!/bin/sh\n"));
         assert!(script.contains("grep -Eq 'ntfs3?$'"));
-        assert!(script.contains("losetup /vader-dev/loop0"));
+        assert!(script.contains("mkdir -p /v/dev /v/ntfs /v/sys /v/proc"));
+        assert!(script.contains("losetup /v/dev/loop0"));
+        assert!(script.contains("scsi_mod sd_mod"));
         assert!(script.contains("exec /init"));
 
         let helper = file(&plan, "vader-dm");
@@ -931,6 +963,56 @@ mod tests {
         assert_eq!(plan.kernel, "/boot/vmlinuz-good");
         assert_eq!(plan.initrd, "/boot/initrd-good");
         assert_eq!(plan.cmdline, "quiet rdinit=/vader-init");
+    }
+
+    #[test]
+    fn guesses_slax_entries_and_injects_from_iso_name() {
+        let mut tree = Tree::new(
+            "slax",
+            &[
+                "/EFI/BOOT/grub.cfg",
+                "/slax/boot/grub/entries.cfg",
+                "/slax/boot/vmlinuz",
+                "/slax/boot/initrfs.img",
+            ],
+        );
+        tree.add("/EFI/BOOT/grub.cfg", b"configfile /slax/boot/grub.cfg\n");
+        tree.add(
+            "/slax/boot/grub/entries.cfg",
+            b"menuentry \"Resume\" {\n linux /slax/boot/vmlinuz rw quiet perchdir=resume automount bootuuid=$bootuuid\n initrd /slax/boot/initrfs.img\n}\n",
+        );
+        let plan = guess_plan(&mut tree).unwrap();
+        assert_eq!(plan.family, Family::Guess);
+        assert_eq!(plan.kernel, "/slax/boot/vmlinuz");
+        assert_eq!(plan.initrd, "/slax/boot/initrfs.img");
+        assert_eq!(
+            plan.cmdline,
+            "rw quiet perchdir=resume automount from=mystery.iso rdinit=/vader-init"
+        );
+    }
+
+    #[test]
+    fn scans_slax_initrfs_and_preserves_an_explicit_from_parameter() {
+        let mut tree = Tree::new(
+            "slax",
+            &[
+                "/slax/boot/grub/entries.cfg",
+                "/slax/boot/vmlinuz",
+                "/slax/boot/initrfs.img",
+            ],
+        );
+        tree.add(
+            "/slax/boot/grub/entries.cfg",
+            b"menuentry \"Run\" {\n linux /slax/boot/vmlinuz quiet from=manual.iso\n initrd /slax/boot/initrfs.img\n}\n",
+        );
+        let plan = guess_plan(&mut tree).unwrap();
+        assert_eq!(plan.cmdline, "quiet from=manual.iso rdinit=/vader-init");
+
+        let mut scanned = Tree::new("slax", &["/slax/boot/vmlinuz", "/slax/boot/initrfs.img"]);
+        let plan = guess_plan(&mut scanned).unwrap();
+        assert_eq!(plan.kernel, "/slax/boot/vmlinuz");
+        assert_eq!(plan.initrd, "/slax/boot/initrfs.img");
+        assert_eq!(plan.cmdline, "from=mystery.iso rdinit=/vader-init");
     }
 
     #[test]
