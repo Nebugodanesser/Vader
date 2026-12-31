@@ -60,7 +60,7 @@ A booted example:
 | Debian live (live-boot) | GParted Live 1.8.1-6 amd64; Clonezilla Live 3.3.5-12 amd64 |
 | Proxmox VE installer | Proxmox VE 9.3-1 |
 | FreeBSD install (virtual CD-ROM + `md(4)` root) | FreeBSD 15.2-RELEASE amd64 bootonly |
-| Generic guess fallback | NixOS 26.11.3996 graphical amd64; Void Linux 20250202 base x86_64; Slax 2026.13 64bit; Pop!_OS 26.04 amd64; repacked GParted Live 1.8.1-6 |
+| Generic guess fallback | NixOS 26.11.3996 graphical amd64; Void Linux 20250202 base x86_64; Slax 2026.13 64bit; Pop!_OS 26.04 amd64; MX Linux 25.4 Fluxbox x64; repacked GParted Live 1.8.1-6 |
 | Windows (virtual CD-ROM + WinPE helper) | Windows 8.1, Windows 10 22H2, Windows 11 |
 
 ## Requirements
@@ -337,18 +337,22 @@ python3 tools/qemu.py stop
   Insyde firmware it can hang at the `Starting Windows` screen, and its WinPE
   3.0 cannot attach ISO files with `OpenVirtualDisk` / `AttachVirtualDisk`
   (ISO mounting through these APIs requires Windows 8 or newer).
-- Generic Linux fallback support is best-effort. It requires either an initrd
-  with `ntfs3`/`ntfs` and `losetup`, or a udev-based initrd with `dmsetup` and
-  `dm-mod`, and relies on the ISO's own bootloader command line to locate the
-  root filesystem. It is verified with NixOS 26.11.3996 graphical amd64
+- Generic Linux fallback support is best-effort. It relies on the ISO's own
+  bootloader command line to locate the root filesystem. For Slax and MX
+  Linux/antiX it adds `from=<iso>` or `fromiso=<iso>` so their initramfs can
+  mount the selected image from the NTFS partition. Other images require either
+  an initrd with `ntfs3`/`ntfs` and `losetup`, or a udev-based initrd with
+  `dmsetup` and `dm-mod`. It is verified with NixOS 26.11.3996 graphical amd64
   (systemd/udev initrd; reaches the GNOME installer), Void Linux 20250202 base
   (dracut initrd; reaches the login prompt), Slax 2026.13 64bit (Linux Live Kit
   initrd; reaches the language selection screen), Pop!_OS 26.04 amd64 (dracut
-  live initrd; reaches the installer language selection screen), and a GParted
-  Live 1.8.1-6 image repacked with its kernel/initrd under `/custom` and a GRUB
-  configuration (reaching the live system's package configuration screen). An ISO with
-  neither a recognised profile, usable bootloader configuration/common paths,
-  nor one of those initrd mechanisms is reported as unsupported.
+  live initrd; reaches the installer language selection screen), MX Linux 25.4
+  Fluxbox x64 (antiX initrd with `ntfs-3g`; reaches the Fluxbox live desktop),
+  and a GParted Live 1.8.1-6 image repacked with its kernel/initrd under
+  `/custom` and a GRUB configuration (reaching the live system's package
+  configuration screen). An ISO with neither a recognised profile, usable
+  bootloader configuration/common paths, nor one of those mechanisms is
+  reported as unsupported.
 - The Debian live-boot profile requires an initrd that ships `dmsetup` and the
   `dm-mod` module (verified with GParted Live 1.8.1-6 amd64 and Clonezilla Live
   3.3.5-12 amd64). GParted Live and Clonezilla Live use their own interactive
