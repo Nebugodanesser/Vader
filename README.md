@@ -60,6 +60,7 @@ A booted example:
 | Debian live (live-boot) | GParted Live 1.8.1-6 amd64; Clonezilla Live 3.3.5-12 amd64 |
 | Proxmox VE installer | Proxmox VE 9.3-1 |
 | FreeBSD install (virtual CD-ROM + `md(4)` root) | FreeBSD 15.2-RELEASE amd64 bootonly |
+| Generic guess fallback | NixOS 26.11.3996 graphical amd64; repacked GParted Live 1.8.1-6 |
 | Windows (virtual CD-ROM + WinPE helper) | Windows 8.1, Windows 10 22H2, Windows 11 |
 
 ## Requirements
@@ -339,9 +340,10 @@ python3 tools/qemu.py stop
 - Generic Linux fallback support is best-effort. It requires either an initrd
   with `ntfs3`/`ntfs` and `losetup`, or a udev-based initrd with `dmsetup` and
   `dm-mod`, and relies on the ISO's own bootloader command line to locate the
-  root filesystem. It is verified with a GParted Live 1.8.1-6 image repacked
-  with its kernel/initrd under `/custom` and a GRUB configuration (reaching
-  the live system's package configuration screen). An ISO with neither a
+  root filesystem. It is verified with NixOS 26.11.3996 graphical amd64
+  (systemd/udev initrd; reaches the GNOME installer) and with a GParted Live
+  1.8.1-6 image repacked with its kernel/initrd under `/custom` and a GRUB
+  configuration (reaching the live system's package configuration screen). An ISO with neither a
   recognised profile, usable bootloader configuration/common paths, nor one
   of those initrd mechanisms is reported as unsupported.
 - The Debian live-boot profile requires an initrd that ships `dmsetup` and the
