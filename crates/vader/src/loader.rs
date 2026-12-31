@@ -113,6 +113,7 @@ fn family_name(family: profile::Family) -> &'static str {
     match family {
         profile::Family::Casper => "casper",
         profile::Family::DracutLive => "dracut-live",
+        profile::Family::Archiso => "archiso",
         profile::Family::Anaconda => "anaconda",
         profile::Family::Debian => "debian",
         profile::Family::Proxmox => "proxmox",

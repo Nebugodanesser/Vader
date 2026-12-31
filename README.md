@@ -43,6 +43,7 @@ A booted example:
 | Family | Images exercised during development |
 | --- | --- |
 | Ubuntu / elementary OS (casper) | Ubuntu 22.04.5, 24.04.4, 26.04.1; elementary OS 8.1; Rescuezilla 2.6.2 |
+| Arch Linux (archiso) | Arch Linux 2026.12.01 |
 | Fedora live (dracut) | Fedora Workstation Live 45-1.4 |
 | CentOS Stream installer (anaconda) | CentOS Stream 9, CentOS Stream 10 |
 | Debian installer | Debian 12.0.0 netinst, 13.8.0 netinst |
@@ -262,10 +263,11 @@ python3 tools/qemu.py stop
 - **Linux boot** (`vader-boot`, `crates/vader/src/loader.rs`): Vader builds a
   device-mapper linear table from the ISO file's NTFS extents, exposes the
   initrd through `EFI_LOAD_FILE2_PROTOCOL`, and starts the kernel with an
-  injected `newc` cpio archive. Profiles cover casper live images, Fedora
-  dracut live images, Anaconda installer media, the Debian installer, Debian
-  live-boot images, and Proxmox VE. For Debian live-boot images (for example
-  GParted Live), the initrd already contains `dmsetup` and `dm-mod`; a hook
+  injected `newc` cpio archive. Profiles cover casper live images, Arch Linux
+  archiso media, Fedora dracut live images, Anaconda installer media, the
+  Debian installer, Debian live-boot images, and Proxmox VE. For Debian
+  live-boot images (for example GParted Live), the initrd already contains
+  `dmsetup` and `dm-mod`; a hook
   sourced by `live-boot` creates the `vader` mapping, and the command line
   names it explicitly with `live-media=/dev/mapper/vader` because live-boot's
   automatic scan skips `dm-*` devices.
