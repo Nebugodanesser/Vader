@@ -36,6 +36,7 @@ struct RelativeSlot {
     proto: ScopedProtocol<Pointer>,
     gain_x: f32,
     gain_y: f32,
+    touchpad: bool,
 }
 
 /// Pointer `ResolutionX`/`ResolutionY` are counts per millimetre. Console
@@ -49,19 +50,29 @@ fn relative_axis_gain(resolution: u64, px_per_mm: f32) -> f32 {
     px_per_mm / resolution.max(1) as f32
 }
 
+/// Touchpads cover a smaller physical surface than mice, so give them a
+/// higher multiplier while keeping the mouse speed at the comfortable 1x.
+const TOUCHPAD_SPEED: f32 = 2.0;
+
 /// Target pointer speed: about one screen height per 90 mm of physical
 /// movement, scaled down for lower-resolution displays.
-fn pointer_px_per_mm(screen_height: u32) -> f32 {
-    (screen_height as f32 / 90.0).max(4.0)
+fn pointer_px_per_mm(screen_height: u32, touchpad: bool) -> f32 {
+    let base = (screen_height as f32 / 90.0).max(4.0);
+    if touchpad {
+        base * TOUCHPAD_SPEED
+    } else {
+        base
+    }
 }
 
 impl RelativeSlot {
-    fn new(proto: ScopedProtocol<Pointer>, screen: Size) -> Self {
+    fn new(proto: ScopedProtocol<Pointer>, screen: Size, touchpad: bool) -> Self {
         let mode = *proto.mode();
-        let px_per_mm = pointer_px_per_mm(screen.height);
+        let px_per_mm = pointer_px_per_mm(screen.height, touchpad);
         // Some firmware leaves Resolution zero. Fall back to the classic
         // screen-scaled mouse gain so movement still works.
-        let fallback = (screen.width as f32 / 640.0).max(1.0);
+        let speed = if touchpad { TOUCHPAD_SPEED } else { 1.0 };
+        let fallback = (screen.width as f32 / 640.0).max(1.0) * speed;
         let gain_x = if mode.resolution_x > 0 {
             relative_axis_gain(mode.resolution_x, px_per_mm)
         } else {
@@ -76,6 +87,7 @@ impl RelativeSlot {
             proto,
             gain_x,
             gain_y,
+            touchpad,
         }
     }
 }
@@ -144,6 +156,8 @@ pub struct InputDevices {
     absolute_samples: Vec<(u64, u64)>,
     /// One-shot diagnostic messages for the persistent boot log.
     notices: Vec<String>,
+    /// True when pointers come from the aggregated console splitter.
+    splitter_pointers: bool,
 }
 
 impl InputDevices {
@@ -156,7 +170,9 @@ impl InputDevices {
         let input_handles = boot::find_handles::<Input>().unwrap_or_default();
         // EDK2's console splitter aggregates every keyboard and pointer behind
         // one virtual handle that carries TextInput together with the pointer
-        // protocols. Prefer it so physical devices are not also polled twice.
+        // protocols. Use it for the keyboard, but poll the physical pointers
+        // below the splitter so a mouse and a touchpad can keep separate
+        // speeds instead of being merged into one stream.
         let splitter = input_handles
             .iter()
             .copied()
@@ -168,35 +184,57 @@ impl InputDevices {
 
         let mut pointers = Vec::new();
         let mut absolute = Vec::new();
+        let mut relative_handles = boot::find_handles::<Pointer>().unwrap_or_default();
+        let mut absolute_handles = boot::find_handles::<AbsolutePointer>().unwrap_or_default();
         if let Some(handle) = splitter {
+            relative_handles.retain(|&h| h != handle);
+            absolute_handles.retain(|&h| h != handle);
+        }
+        let physical_rel = relative_handles.len();
+        let physical_abs = absolute_handles.len();
+        for handle in relative_handles {
             if let Some(mut p) = open_shared::<Pointer>(handle) {
                 // Initialise the device before polling it. Some firmware
                 // only starts reporting state after Reset.
                 let _ = p.reset(false);
-                pointers.push(RelativeSlot::new(p, screen));
+                // A relative pointer that also implements AbsolutePointer is
+                // a touchpad (or tablet), as opposed to a plain mouse.
+                let touchpad = supports::<AbsolutePointer>(handle);
+                pointers.push(RelativeSlot::new(p, screen, touchpad));
             }
+        }
+        let relative_opened = pointers.len();
+        for handle in absolute_handles {
             if let Some(mut p) = open_shared::<AbsolutePointer>(handle) {
                 let _ = p.reset(false);
                 absolute.push(AbsoluteSlot::new(p));
             }
-        } else {
-            if let Ok(handles) = boot::find_handles::<Pointer>() {
-                for handle in handles {
-                    if let Some(mut p) = open_shared::<Pointer>(handle) {
-                        let _ = p.reset(false);
-                        pointers.push(RelativeSlot::new(p, screen));
-                    }
+        }
+        let absolute_opened = absolute.len();
+        // Some firmware only exposes pointers through the console splitter.
+        let mut splitter_pointers = false;
+        if pointers.is_empty() && absolute.is_empty() {
+            if let Some(handle) = splitter {
+                if let Some(mut p) = open_shared::<Pointer>(handle) {
+                    let _ = p.reset(false);
+                    pointers.push(RelativeSlot::new(p, screen, false));
+                    splitter_pointers = true;
                 }
-            }
-            if let Ok(handles) = boot::find_handles::<AbsolutePointer>() {
-                for handle in handles {
-                    if let Some(mut p) = open_shared::<AbsolutePointer>(handle) {
-                        let _ = p.reset(false);
-                        absolute.push(AbsoluteSlot::new(p));
-                    }
+                if let Some(mut p) = open_shared::<AbsolutePointer>(handle) {
+                    let _ = p.reset(false);
+                    absolute.push(AbsoluteSlot::new(p));
+                    splitter_pointers = true;
                 }
             }
         }
+        let discovery = format!(
+            "pointer discovery: physical relative {physical_rel} (opened {relative_opened}), absolute {physical_abs} (opened {absolute_opened}); using {}",
+            if splitter_pointers {
+                "splitter"
+            } else {
+                "physical pointers"
+            }
+        );
 
         let start = Point::new(screen.width as i32 / 2, screen.height as i32 / 2);
         Ok(Self {
@@ -212,7 +250,8 @@ impl InputDevices {
             relative_seen: false,
             relative_samples: Vec::new(),
             absolute_samples: Vec::new(),
-            notices: Vec::new(),
+            notices: alloc::vec![discovery],
+            splitter_pointers,
         })
     }
 
@@ -240,8 +279,17 @@ impl InputDevices {
         for (index, pointer) in self.pointers.iter().enumerate() {
             let mode = pointer.proto.mode();
             summary.push_str(&format!(
-                " [{}: resolution {}x{}, gain {:.6}/{:.6}]",
-                index, mode.resolution_x, mode.resolution_y, pointer.gain_x, pointer.gain_y
+                " [{}: {} resolution {}x{}, gain {:.6}/{:.6}]",
+                index,
+                if pointer.touchpad {
+                    "touchpad"
+                } else {
+                    "mouse"
+                },
+                mode.resolution_x,
+                mode.resolution_y,
+                pointer.gain_x,
+                pointer.gain_y
             ));
         }
         summary.push_str(&format!("; absolute {}", self.absolute.len()));
@@ -256,6 +304,11 @@ impl InputDevices {
                 if slot.usable { "used" } else { "ignored" }
             ));
         }
+        summary.push_str(if self.splitter_pointers {
+            "; source splitter"
+        } else {
+            "; source physical"
+        });
         summary
     }
 
@@ -506,14 +559,17 @@ mod tests {
 
     #[test]
     fn scales_relative_counts_from_counts_per_mm() {
-        let px_per_mm = pointer_px_per_mm(1080);
-        assert!((px_per_mm - 12.0).abs() < 0.001);
+        let mouse_px_per_mm = pointer_px_per_mm(1080, false);
+        assert!((mouse_px_per_mm - 12.0).abs() < 0.001);
         // ConSplitter virtual resolution: 65536 counts per millimetre.
-        let gain = relative_axis_gain(65536, px_per_mm);
+        let gain = relative_axis_gain(65536, mouse_px_per_mm);
         assert!((gain - 12.0 / 65536.0).abs() < 1e-9);
         // An observed 8192-count touchpad step is 0.125 mm, i.e. 1.5 px.
         assert!((8192.0 * gain - 1.5).abs() < 0.01);
         // A pointer reporting 4 counts per millimetre gets 3 px per count.
-        assert!((relative_axis_gain(4, px_per_mm) - 3.0).abs() < 0.001);
+        assert!((relative_axis_gain(4, mouse_px_per_mm) - 3.0).abs() < 0.001);
+        // Touchpads get the separate 2x multiplier.
+        let touchpad_px_per_mm = pointer_px_per_mm(1080, true);
+        assert!((touchpad_px_per_mm - 24.0).abs() < 0.001);
     }
 }
