@@ -67,6 +67,13 @@ impl AbsoluteSlot {
     }
 }
 
+/// Polls after the last relative movement during which absolute pointer
+/// positions are ignored. Firmware console splitters often expose the same
+/// touchpad as both relative and absolute, and applying both jitters the
+/// cursor; prefer relative motion, then let absolute devices take over when
+/// the relative stream goes idle.
+const ABSOLUTE_RELATIVE_GRACE_POLLS: u32 = 60;
+
 /// All discovered human-interface devices plus cursor state.
 pub struct InputDevices {
     keyboard: ScopedProtocol<Input>,
@@ -78,6 +85,12 @@ pub struct InputDevices {
     /// Fractional accumulator for relative mouse scaling.
     accum_x: f32,
     accum_y: f32,
+    /// Polls remaining during which absolute samples must not move the cursor.
+    absolute_grace_polls: u32,
+    /// Whether a relative pointer has ever produced non-zero movement.
+    relative_seen: bool,
+    /// One-shot diagnostic message for the persistent boot log.
+    notice: Option<String>,
 }
 
 impl InputDevices {
@@ -142,7 +155,15 @@ impl InputDevices {
             left_down: false,
             accum_x: 0.0,
             accum_y: 0.0,
+            absolute_grace_polls: 0,
+            relative_seen: false,
+            notice: None,
         })
+    }
+
+    /// Take a one-shot input diagnostic message for `vader.log`.
+    pub fn take_notice(&mut self) -> Option<String> {
+        self.notice.take()
     }
 
     pub fn cursor(&self) -> Point {
@@ -208,12 +229,18 @@ impl InputDevices {
         }
 
         // Relative pointers.
+        let mut relative_moved = false;
+        let mut first_delta = None;
         for p in self.pointers.iter_mut() {
             let Ok(Some(state)) = p.read_state() else {
                 continue;
             };
             let left: bool = state.left_button.into();
             if state.relative_movement_x != 0 || state.relative_movement_y != 0 {
+                relative_moved = true;
+                if first_delta.is_none() {
+                    first_delta = Some((state.relative_movement_x, state.relative_movement_y));
+                }
                 // Scale raw mouse counts to the screen so the cursor can
                 // traverse the full width in a comfortable sweep.
                 let gain = (self.screen.width as f32 / 640.0).max(1.0);
@@ -243,11 +270,26 @@ impl InputDevices {
             }
         }
 
+        if relative_moved {
+            self.absolute_grace_polls = ABSOLUTE_RELATIVE_GRACE_POLLS;
+            if !self.relative_seen {
+                self.relative_seen = true;
+                if let Some((dx, dy)) = first_delta {
+                    self.notice = Some(format!(
+                        "relative pointer active (raw delta {dx},{dy}); preferring relative movement"
+                    ));
+                }
+            }
+        } else {
+            self.absolute_grace_polls = self.absolute_grace_polls.saturating_sub(1);
+        }
+
         // Absolute pointers (tablets, touchscreens, QEMU usb-tablet).
         // Firmware keeps reporting the last absolute state on every poll, so
-        // only apply a sample when it actually changed. Otherwise a stale
-        // tablet reading would immediately pull the cursor back after a
-        // relative mouse moved it.
+        // only apply a sample when it actually changed. While a relative
+        // pointer is moving, remember the absolute sample but do not let it
+        // override the relative cursor position.
+        let prefer_relative = self.absolute_grace_polls > 0;
         for slot in self.absolute.iter_mut() {
             if !slot.usable {
                 continue;
@@ -264,16 +306,21 @@ impl InputDevices {
                 continue;
             }
             slot.last = Some(sample);
-            let span_x = (slot.max_x - slot.min_x) as u128;
-            let span_y = (slot.max_y - slot.min_y) as u128;
-            let rel_x = raw_x.clamp(slot.min_x, slot.max_x) - slot.min_x;
-            let rel_y = raw_y.clamp(slot.min_y, slot.max_y) - slot.min_y;
-            let x = ((rel_x as u128 * self.screen.width.saturating_sub(1) as u128) / span_x) as i32;
-            let y =
-                ((rel_y as u128 * self.screen.height.saturating_sub(1) as u128) / span_y) as i32;
-            let new = Point::new(x, y);
-            if new != self.cursor {
-                self.cursor = new;
+            let (x, y) = if prefer_relative {
+                (self.cursor.x, self.cursor.y)
+            } else {
+                let span_x = (slot.max_x - slot.min_x) as u128;
+                let span_y = (slot.max_y - slot.min_y) as u128;
+                let rel_x = raw_x.clamp(slot.min_x, slot.max_x) - slot.min_x;
+                let rel_y = raw_y.clamp(slot.min_y, slot.max_y) - slot.min_y;
+                (
+                    ((rel_x as u128 * self.screen.width.saturating_sub(1) as u128) / span_x) as i32,
+                    ((rel_y as u128 * self.screen.height.saturating_sub(1) as u128) / span_y)
+                        as i32,
+                )
+            };
+            if !prefer_relative && Point::new(x, y) != self.cursor {
+                self.cursor = Point::new(x, y);
                 out.push(UiEvent::PointerMove { x, y });
             }
             if left != self.left_down {
