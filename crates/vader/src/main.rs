@@ -228,7 +228,7 @@ fn run() -> uefi::Result<()> {
     loop {
         let mut events = Vec::new();
         input.poll(&mut events);
-        if let Some(note) = input.take_notice() {
+        while let Some(note) = input.take_notice() {
             log::line(&format!("input: {note}"));
         }
         for e in &events {

@@ -31,6 +31,47 @@ pub struct PointerState {
     pub left_down: bool,
 }
 
+/// A relative pointer plus the screen-scaled gain for its reported counts.
+struct RelativeSlot {
+    proto: ScopedProtocol<Pointer>,
+    gain_x: f32,
+    gain_y: f32,
+}
+
+/// Firmware touchpads often expose absolute-range counts (for example
+/// `0..65536`) through the relative protocol as well. Scaling those with the
+/// mouse-friendly `width / 640` factor launches the cursor to a screen edge,
+/// so detect large resolutions and map the full range onto the screen.
+fn relative_axis_gain(extent: u32, resolution: u64) -> f32 {
+    if resolution >= 1024 {
+        (extent.max(1) as f32 / resolution as f32).max(0.0001)
+    } else {
+        (extent.max(1) as f32 / 640.0).max(1.0)
+    }
+}
+
+impl RelativeSlot {
+    fn new(proto: ScopedProtocol<Pointer>, screen: Size) -> Self {
+        let mode = *proto.mode();
+        let mouse_gain = (screen.width as f32 / 640.0).max(1.0);
+        let gain_x = if mode.resolution_x >= 1024 {
+            relative_axis_gain(screen.width, mode.resolution_x)
+        } else {
+            mouse_gain
+        };
+        let gain_y = if mode.resolution_y >= 1024 {
+            relative_axis_gain(screen.height, mode.resolution_y)
+        } else {
+            mouse_gain
+        };
+        Self {
+            proto,
+            gain_x,
+            gain_y,
+        }
+    }
+}
+
 /// An absolute pointer plus the last raw state it reported.
 struct AbsoluteSlot {
     proto: ScopedProtocol<AbsolutePointer>,
@@ -77,7 +118,7 @@ const ABSOLUTE_RELATIVE_GRACE_POLLS: u32 = 60;
 /// All discovered human-interface devices plus cursor state.
 pub struct InputDevices {
     keyboard: ScopedProtocol<Input>,
-    pointers: Vec<ScopedProtocol<Pointer>>,
+    pointers: Vec<RelativeSlot>,
     absolute: Vec<AbsoluteSlot>,
     screen: Size,
     cursor: Point,
@@ -89,8 +130,12 @@ pub struct InputDevices {
     absolute_grace_polls: u32,
     /// Whether a relative pointer has ever produced non-zero movement.
     relative_seen: bool,
-    /// One-shot diagnostic message for the persistent boot log.
-    notice: Option<String>,
+    /// First raw deltas for the persistent boot log.
+    relative_samples: Vec<(i32, i32)>,
+    /// First raw absolute samples for the persistent boot log.
+    absolute_samples: Vec<(u64, u64)>,
+    /// One-shot diagnostic messages for the persistent boot log.
+    notices: Vec<String>,
 }
 
 impl InputDevices {
@@ -120,7 +165,7 @@ impl InputDevices {
                 // Initialise the device before polling it. Some firmware
                 // only starts reporting state after Reset.
                 let _ = p.reset(false);
-                pointers.push(p);
+                pointers.push(RelativeSlot::new(p, screen));
             }
             if let Some(mut p) = open_shared::<AbsolutePointer>(handle) {
                 let _ = p.reset(false);
@@ -131,7 +176,7 @@ impl InputDevices {
                 for handle in handles {
                     if let Some(mut p) = open_shared::<Pointer>(handle) {
                         let _ = p.reset(false);
-                        pointers.push(p);
+                        pointers.push(RelativeSlot::new(p, screen));
                     }
                 }
             }
@@ -157,13 +202,19 @@ impl InputDevices {
             accum_y: 0.0,
             absolute_grace_polls: 0,
             relative_seen: false,
-            notice: None,
+            relative_samples: Vec::new(),
+            absolute_samples: Vec::new(),
+            notices: Vec::new(),
         })
     }
 
     /// Take a one-shot input diagnostic message for `vader.log`.
     pub fn take_notice(&mut self) -> Option<String> {
-        self.notice.take()
+        if self.notices.is_empty() {
+            None
+        } else {
+            Some(self.notices.remove(0))
+        }
     }
 
     pub fn cursor(&self) -> Point {
@@ -179,10 +230,10 @@ impl InputDevices {
     pub fn pointer_summary(&self) -> String {
         let mut summary = format!("relative {}", self.pointers.len());
         for (index, pointer) in self.pointers.iter().enumerate() {
-            let mode = pointer.mode();
+            let mode = pointer.proto.mode();
             summary.push_str(&format!(
-                " [{}: resolution {}x{}]",
-                index, mode.resolution_x, mode.resolution_y
+                " [{}: resolution {}x{}, gain {:.4}/{:.4}]",
+                index, mode.resolution_x, mode.resolution_y, pointer.gain_x, pointer.gain_y
             ));
         }
         summary.push_str(&format!("; absolute {}", self.absolute.len()));
@@ -232,7 +283,7 @@ impl InputDevices {
         let mut relative_moved = false;
         let mut first_delta = None;
         for p in self.pointers.iter_mut() {
-            let Ok(Some(state)) = p.read_state() else {
+            let Ok(Some(state)) = p.proto.read_state() else {
                 continue;
             };
             let left: bool = state.left_button.into();
@@ -241,11 +292,21 @@ impl InputDevices {
                 if first_delta.is_none() {
                     first_delta = Some((state.relative_movement_x, state.relative_movement_y));
                 }
-                // Scale raw mouse counts to the screen so the cursor can
-                // traverse the full width in a comfortable sweep.
-                let gain = (self.screen.width as f32 / 640.0).max(1.0);
-                self.accum_x += state.relative_movement_x as f32 * gain;
-                self.accum_y += state.relative_movement_y as f32 * gain;
+                if self.relative_samples.len() < 12 {
+                    self.relative_samples
+                        .push((state.relative_movement_x, state.relative_movement_y));
+                    if self.relative_samples.len() == 12 {
+                        let mut line = String::from("relative raw deltas:");
+                        for &(dx, dy) in &self.relative_samples {
+                            line.push_str(&format!(" {dx},{dy}"));
+                        }
+                        self.notices.push(line);
+                    }
+                }
+                // Scale raw counts to the screen so a sweep across the input
+                // surface maps comfortably to the display.
+                self.accum_x += state.relative_movement_x as f32 * p.gain_x;
+                self.accum_y += state.relative_movement_y as f32 * p.gain_y;
                 let dx = self.accum_x as i32;
                 let dy = self.accum_y as i32;
                 self.accum_x -= dx as f32;
@@ -275,7 +336,7 @@ impl InputDevices {
             if !self.relative_seen {
                 self.relative_seen = true;
                 if let Some((dx, dy)) = first_delta {
-                    self.notice = Some(format!(
+                    self.notices.push(format!(
                         "relative pointer active (raw delta {dx},{dy}); preferring relative movement"
                     ));
                 }
@@ -306,6 +367,16 @@ impl InputDevices {
                 continue;
             }
             slot.last = Some(sample);
+            if self.absolute_samples.len() < 8 {
+                self.absolute_samples.push((raw_x, raw_y));
+                if self.absolute_samples.len() == 8 {
+                    let mut line = String::from("absolute raw samples:");
+                    for &(x, y) in &self.absolute_samples {
+                        line.push_str(&format!(" {x},{y}"));
+                    }
+                    self.notices.push(line);
+                }
+            }
             let (x, y) = if prefer_relative {
                 (self.cursor.x, self.cursor.y)
             } else {
@@ -417,5 +488,15 @@ mod tests {
         mode.absolute_max_x = 0x7FFF;
         mode.absolute_max_y = 0x7FFF;
         assert!(absolute_range_usable(&mode));
+    }
+
+    #[test]
+    fn scales_absolute_range_relative_counts_to_screen() {
+        let large_x = relative_axis_gain(1920, 65536);
+        let large_y = relative_axis_gain(1080, 65536);
+        assert!((large_x - 1920.0 / 65536.0).abs() < 0.0001);
+        assert!((large_y - 1080.0 / 65536.0).abs() < 0.0001);
+        // Classic mouse counts still use the comfortable mouse gain.
+        assert_eq!(relative_axis_gain(1920, 4), 3.0);
     }
 }
