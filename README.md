@@ -168,6 +168,8 @@ accent_bright = #000000
 accent_pressed = #333333
 selection_bg = #000000
 selection_text = #FFFFFF
+selection_badge_bg = #FFFFFF
+selection_badge_text = #000000
 hover_bg = #E6E6E6
 on_accent = #FFFFFF
 badge_border = #00000066
@@ -189,11 +191,17 @@ font_scale = 1.0
 | `accent`, `accent_bright`, `accent_pressed` | Hover text/outline, brand accent, active scrollbar thumb, pressed button and flavor badge fill. |
 | `selection_bg` | Selected row fill. |
 | `selection_text`, `selection_secondary` | Selected row file name/index and size text. When `selection_text` is set without `selection_secondary`, both use the same color. |
+| `selection_badge_bg`, `selection_badge_text` | Flavor badge fill and label on the selected row. When omitted, they follow `accent_bright` and `on_accent`. |
 | `hover_bg` | Hovered row fill. |
-| `on_accent` | Text on flavor badges and the Boot button. |
+| `on_accent` | Text on unselected/hovered flavor badges and the Boot button. |
 | `scroll_track`, `scroll_thumb` | Scrollbar track and inactive thumb. |
 | `divider`, `badge_border`, `badge_text` | Accepted for completeness; the current UI has no divider lines or neutral badges. |
 | `font_scale` | Global font-size multiplier (`0.5`–`2.0`). |
+
+`selection_badge_bg` and `selection_badge_text` affect only the flavor badge
+on the selected row, so its pill stays readable when `selection_bg` matches
+the normal badge fill. Existing themes that set only `accent_bright` and
+`on_accent` keep their previous appearance.
 
 If `vader.cfg` is absent, Vader logs that it is using the default theme. The
 optional settings are parsed at startup on every boot.
