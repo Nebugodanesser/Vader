@@ -17,6 +17,8 @@ accent_bright = #000000
 accent_pressed = #333333
 selection_bg = #000000
 selection_text = #FFFFFF
+selection_badge_bg = #FFFFFF
+selection_badge_text = #000000
 hover_bg = #E6E6E6
 divider = #00000033
 on_accent = #FFFFFF
@@ -43,6 +45,8 @@ fn monochrome_theme_has_black_selection_and_white_text() {
     let theme = parsed.theme;
     assert_eq!(theme.selection_text, Color::WHITE);
     assert_eq!(theme.selection_secondary, Color::WHITE);
+    assert_eq!(theme.selection_badge_bg, Color::WHITE);
+    assert_eq!(theme.selection_badge_text, Color::BLACK);
 
     let mut text = TextEngine::new(JETBRAINS_MONO).unwrap();
     let picker = Picker::new(entries());
@@ -89,6 +93,40 @@ fn monochrome_theme_has_black_selection_and_white_text() {
     assert!(
         white_button > 50,
         "white button text pixels: {white_button}"
+    );
+}
+
+#[test]
+fn selected_row_badge_uses_dedicated_theme_colors() {
+    let size = Size::new(1024, 768);
+    let parsed = parse_theme_config(MONOCHROME, Theme::vader());
+    assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+    let theme = parsed.theme;
+    let mut text = TextEngine::new(JETBRAINS_MONO).unwrap();
+    let picker = Picker::new(entries());
+    let row = picker.layout(size, &theme, &text).row_rect(0);
+
+    let count_white = |canvas: &Canvas| {
+        (row.y..row.bottom())
+            .flat_map(|y| (row.x..row.right()).map(move |x| (x, y)))
+            .filter(|&(x, y)| canvas.pixel(x as u32, y as u32) == Color::WHITE)
+            .count()
+    };
+
+    let mut canvas = Canvas::new(size);
+    picker.render(&mut canvas, size, &theme, &mut text);
+    let white_with_white_badge = count_white(&canvas);
+
+    let mut legacy = theme;
+    legacy.selection_badge_bg = Color::BLACK;
+    legacy.selection_badge_text = Color::WHITE;
+    let mut legacy_canvas = Canvas::new(size);
+    picker.render(&mut legacy_canvas, size, &legacy, &mut text);
+    let white_with_black_badge = count_white(&legacy_canvas);
+
+    assert!(
+        white_with_white_badge > white_with_black_badge + 200,
+        "white badge pixels: {white_with_white_badge}, black badge pixels: {white_with_black_badge}"
     );
 }
 

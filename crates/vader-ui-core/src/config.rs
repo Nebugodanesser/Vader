@@ -30,6 +30,10 @@ pub fn parse_theme_config(text: &str, base: Theme) -> ThemeConfigResult {
     let mut warnings = Vec::new();
     let mut selection_text_set = false;
     let mut selection_secondary_set = false;
+    let mut accent_bright_set = false;
+    let mut on_accent_set = false;
+    let mut selection_badge_bg_set = false;
+    let mut selection_badge_text_set = false;
 
     // Keys before the first section header belong to the theme as well, so a
     // minimal file does not strictly need `[theme]`.
@@ -113,6 +117,8 @@ pub fn parse_theme_config(text: &str, base: Theme) -> ThemeConfigResult {
             "selection_bg" => Some(&mut theme.selection_bg),
             "selection_text" => Some(&mut theme.selection_text),
             "selection_secondary" => Some(&mut theme.selection_secondary),
+            "selection_badge_bg" => Some(&mut theme.selection_badge_bg),
+            "selection_badge_text" => Some(&mut theme.selection_badge_text),
             "hover_bg" => Some(&mut theme.hover_bg),
             "divider" => Some(&mut theme.divider),
             "on_accent" => Some(&mut theme.on_accent),
@@ -130,10 +136,14 @@ pub fn parse_theme_config(text: &str, base: Theme) -> ThemeConfigResult {
             Some(color) => {
                 *slot = color;
                 applied += 1;
-                if key == "selection_text" {
-                    selection_text_set = true;
-                } else if key == "selection_secondary" {
-                    selection_secondary_set = true;
+                match key.as_str() {
+                    "selection_text" => selection_text_set = true,
+                    "selection_secondary" => selection_secondary_set = true,
+                    "accent_bright" => accent_bright_set = true,
+                    "on_accent" => on_accent_set = true,
+                    "selection_badge_bg" => selection_badge_bg_set = true,
+                    "selection_badge_text" => selection_badge_text_set = true,
+                    _ => {}
                 }
             }
             None => warnings.push(format!(
@@ -147,6 +157,16 @@ pub fn parse_theme_config(text: &str, base: Theme) -> ThemeConfigResult {
     // color. This keeps the sample monochrome theme concise.
     if selection_text_set && !selection_secondary_set {
         theme.selection_secondary = theme.selection_text;
+    }
+
+    // Legacy themes only customize accent_bright and on_accent. Keep the
+    // selected-row badge deriving from those values unless the dedicated
+    // selection badge keys are present.
+    if accent_bright_set && !selection_badge_bg_set {
+        theme.selection_badge_bg = theme.accent_bright;
+    }
+    if on_accent_set && !selection_badge_text_set {
+        theme.selection_badge_text = theme.on_accent;
     }
 
     ThemeConfigResult {
@@ -259,6 +279,32 @@ selection_secondary = #cccccc
         assert!(parsed.warnings.is_empty());
         assert_eq!(parsed.theme.selection_text, Color::WHITE);
         assert_eq!(parsed.theme.selection_secondary, Color::hex(0xCCCCCC));
+    }
+
+    #[test]
+    fn selection_badge_colors_are_independent_and_legacy_fallback_works() {
+        let legacy = "\
+accent_bright = #000000
+on_accent = #FFFFFF
+";
+        let parsed = parse_theme_config(legacy, Theme::vader());
+        assert!(parsed.warnings.is_empty());
+        assert_eq!(parsed.theme.selection_badge_bg, Color::BLACK);
+        assert_eq!(parsed.theme.selection_badge_text, Color::WHITE);
+
+        let custom = "\
+selection_badge_bg = #FFFFFF
+selection_badge_text = #000000
+accent_bright = #123456
+on_accent = #ABCDEF
+";
+        let parsed = parse_theme_config(custom, Theme::vader());
+        assert!(parsed.warnings.is_empty());
+        assert_eq!(parsed.applied, 4);
+        assert_eq!(parsed.theme.selection_badge_bg, Color::WHITE);
+        assert_eq!(parsed.theme.selection_badge_text, Color::BLACK);
+        assert_eq!(parsed.theme.accent_bright, Color::hex(0x123456));
+        assert_eq!(parsed.theme.on_accent, Color::hex(0xABCDEF));
     }
 
     #[test]

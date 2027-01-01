@@ -627,8 +627,10 @@ impl Picker {
                     size_color,
                 );
 
-                // Flavor badge: compact black type on an accent pill, much
-                // smaller than the secondary text so it reads as a quiet tag.
+                // Flavor badge: compact type on an accent pill, much smaller
+                // than the secondary text so it reads as a quiet tag. The
+                // selected row can override the pill and text colors so the
+                // badge stays legible against a matching selection fill.
                 let label = entry.flavor.label();
                 let badge_px = (m.small_px / 2).max(11) + 1;
                 let label_w = text.width(label, badge_px);
@@ -644,22 +646,17 @@ impl Picker {
                 let badge_y = row.y + (row.height - badge_h) / 2;
                 let badge = Rect::new(badge_x, badge_y, badge_w, badge_h);
                 let badge_radius = m.scaled(5.0).max(3);
-                let badge_fill = if selected || hovered {
-                    theme.accent_bright
+                let (badge_fill, badge_text) = if selected {
+                    (theme.selection_badge_bg, theme.selection_badge_text)
+                } else if hovered {
+                    (theme.accent_bright, theme.on_accent)
                 } else {
-                    theme.accent
+                    (theme.accent, theme.on_accent)
                 };
                 canvas.fill_rounded_rect(badge, badge_radius, badge_fill);
                 let label_x = badge_x + (badge_w - label_w) / 2;
                 let label_baseline = badge_y + badge_pad + label_top;
-                canvas.draw_text(
-                    text,
-                    label_x,
-                    label_baseline,
-                    label,
-                    badge_px,
-                    theme.on_accent,
-                );
+                canvas.draw_text(text, label_x, label_baseline, label, badge_px, badge_text);
 
                 // File name, truncated with an ellipsis if needed.
                 let name_max = badge_x - m.scaled(14.0) - name_x;

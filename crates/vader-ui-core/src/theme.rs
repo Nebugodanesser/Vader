@@ -30,6 +30,10 @@ pub struct Theme {
     pub selection_text: Color,
     /// Secondary text (file size) on a selected row.
     pub selection_secondary: Color,
+    /// Flavor badge fill on a selected row.
+    pub selection_badge_bg: Color,
+    /// Flavor badge text on a selected row.
+    pub selection_badge_text: Color,
     /// Fill of a hovered row.
     pub hover_bg: Color,
     /// Subtle divider lines.
@@ -64,6 +68,8 @@ impl Theme {
             selection_bg: Color::rgba(0, 213, 255, 30),
             selection_text: Color::hex(0x00D5FF),
             selection_secondary: Color::hex(0xFFFFFF),
+            selection_badge_bg: Color::hex(0x6BE7FF),
+            selection_badge_text: Color::hex(0x031015),
             hover_bg: Color::rgba(0, 213, 255, 16),
             divider: Color::rgba(255, 255, 255, 22),
             on_accent: Color::hex(0x031015),
