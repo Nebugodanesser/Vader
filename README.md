@@ -183,6 +183,40 @@ font_scale = 1.0
 
 *The monochrome configuration above rendered at 1024x768.*
 
+Dark gray and orange example — dark slate background and panel, warm light
+text, orange accents, and an amber selection highlight:
+
+```ini
+# Dark gray and orange Vader theme
+[theme]
+background = #17191D
+panel = #202329
+panel_border = #3A3F49
+text = #F0F2F5
+text_muted = #B3BAC4
+text_dim = #7A838F
+accent = #FF7A1A
+accent_bright = #FFA44D
+accent_pressed = #CC5D0A
+selection_bg = #FF7A1A26
+selection_text = #FFA44D
+selection_secondary = #F2F4F7
+selection_badge_bg = #FFA44D
+selection_badge_text = #1A1410
+hover_bg = #FF7A1A14
+divider = #FFFFFF1F
+on_accent = #1A1410
+badge_border = #FFA44D66
+badge_text = #FFA44D
+scroll_track = #FFFFFF1A
+scroll_thumb = #FF7A1A
+font_scale = 1.0
+```
+
+![Vader picker with the dark gray and orange theme at 1024x768](docs/screenshots/picker-dark-orange.png)
+
+*The dark gray and orange configuration above rendered at 1024x768.*
+
 | Key | Effect |
 | --- | --- |
 | `background` | Full-screen backdrop. |
