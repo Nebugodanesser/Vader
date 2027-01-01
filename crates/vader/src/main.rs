@@ -214,9 +214,11 @@ fn run() -> uefi::Result<()> {
         );
     }
 
+    // UEFI requires NotifyTpl to be TPL_CALLBACK or TPL_NOTIFY; AMI firmware
+    // rejects TPL_APPLICATION with EFI_INVALID_PARAMETER.
     // SAFETY: the timer event has no notify callback and never outlives boot
     // services; it is only waited on in the application loop.
-    let timer = unsafe { boot::create_event(EventType::TIMER, Tpl::APPLICATION, None, None)? };
+    let timer = unsafe { boot::create_event(EventType::TIMER, Tpl::CALLBACK, None, None)? };
     boot::set_timer(&timer, TimerTrigger::Periodic(Duration::from_millis(16)))?;
 
     let mut notice: Option<NoticeData> = None;
